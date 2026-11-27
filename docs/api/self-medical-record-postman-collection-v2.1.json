@@ -390,7 +390,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Budi Santoso\",\n  \"gender\": \"MALE\",\n  \"date_of_birth\": \"1995-08-17\"\n}"
+              "raw": "{\n  \"name\": \"Budi Santoso\",\n  \"gender\": \"MALE\",\n  \"date_of_birth\": \"1995-08-17\",\n  \"openmrs_consent\": true\n}"
             },
             "url": {
               "raw": "{{base_url}}/profile",

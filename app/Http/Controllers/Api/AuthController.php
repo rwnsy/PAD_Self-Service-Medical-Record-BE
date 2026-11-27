@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Models\VerificationCode;
 use App\Services\ActivityLogService;
 use App\Services\GoogleIdTokenVerifier;
+use App\Services\PatientProvisioningService;
 use App\Services\VerificationCodeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -54,6 +55,12 @@ class AuthController extends Controller
             $user->delete();
 
             return $this->failure('Unable to send the verification email. Please try again.', 503);
+        }
+
+        try {
+            app(PatientProvisioningService::class)->initializeForRegisteredUser($user);
+        } catch (Throwable) {
+            // Kegagalan inisialisasi status OpenMRS tidak boleh menggagalkan registrasi akun Laravel.
         }
 
         return $this->success('Registration started. Check your email for the verification code.', [
@@ -243,6 +250,8 @@ class AuthController extends Controller
                 'email_verification_pending' => false,
             ]);
             $newUser->save();
+
+            app(PatientProvisioningService::class)->initializeForRegisteredUser($newUser);
 
             return $newUser;
         });

@@ -16,6 +16,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'complaint',
     'medications',
     'source',
+    'record_type',
+    'reported_condition',
+    'notes',
 ])]
 class PersonalMedicalRecord extends Model
 {

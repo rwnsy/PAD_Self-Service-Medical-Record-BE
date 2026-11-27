@@ -9,6 +9,14 @@ use Laravel\Sanctum\Sanctum;
 
 uses(DatabaseTransactions::class);
 
+beforeEach(function () {
+    Carbon::setTestNow(Carbon::create(2026, 10, 26, 12, 0, 0, 'Asia/Jakarta'));
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
 function dashboardUser(array $attrs = []): User
 {
     $role = Role::query()->firstOrCreate(['role_name' => 'USER']);

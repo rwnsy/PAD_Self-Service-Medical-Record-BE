@@ -20,10 +20,12 @@ class CalorieEstimationService implements CalorieEstimationServiceInterface
     public function estimate(UploadedFile|string $image): array
     {
         $imageUrl = null;
+        $imagePath = null;
 
         if ($image instanceof UploadedFile) {
             $extension = $image->getClientOriginalExtension() ?: 'jpg';
             $filename = (string) Str::uuid().'.'.strtolower($extension);
+            $imagePath = 'calorie-estimates/'.$filename;
             // Simpan ke storage privat (local disk) untuk melindungi privasi pengguna
             $image->storeAs('calorie-estimates', $filename, 'local');
             // Hasilkan signed URL sementara yang aman dan berkadaluwarsa
@@ -79,14 +81,19 @@ class CalorieEstimationService implements CalorieEstimationServiceInterface
         // Total kalori dihitung dinamis dari rentang penjumlahan komponen makanan
         $totalMin = array_sum(array_column($foods, 'calories_min'));
         $totalMax = array_sum(array_column($foods, 'calories_max'));
+        $estimatedCalories = (int) round(($totalMin + $totalMax) / 2);
 
         return [
             'image' => $imageUrl,
             'image_url' => $imageUrl,
+            'image_path' => $imagePath,
             'title' => 'Hasil Estimasi',
+            'food_name' => 'Ikan Salmon Panggang & Nasi',
+            'estimated_calories' => $estimatedCalories,
             'total_calories_min' => $totalMin,
             'total_calories_max' => $totalMax,
             'total_calories_formatted' => "~{$totalMin}–{$totalMax} kkal",
+            'source' => 'dummy',
             'is_mock' => true,
             'simulation_label' => 'Data Simulasi (Mock)',
             'disclaimer' => 'Hasil estimasi kalori ini merupakan data simulasi dan belum dianalisis oleh model AI medis sungguhan.',

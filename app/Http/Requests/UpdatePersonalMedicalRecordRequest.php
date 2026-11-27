@@ -21,6 +21,9 @@ class UpdatePersonalMedicalRecordRequest extends FormRequest
             'facility_name' => ['sometimes', 'required', 'string', 'max:255'],
             'complaint' => ['sometimes', 'required', 'string'],
             'medications' => ['nullable', 'string'],
+            'record_type' => ['nullable', 'string', 'in:visit_note,diagnosis,symptom,medication_history'],
+            'reported_condition' => ['nullable', 'string', 'max:255'],
+            'notes' => ['nullable', 'string', 'max:2000'],
         ];
     }
 

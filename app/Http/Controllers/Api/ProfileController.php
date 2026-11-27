@@ -8,9 +8,11 @@ use App\Http\Requests\UploadProfilePhotoRequest;
 use App\Models\User;
 use App\Models\VerificationCode;
 use App\Services\ActivityLogService;
+use App\Services\PatientProvisioningService;
 use App\Services\VerificationCodeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
@@ -24,6 +26,10 @@ class ProfileController extends Controller
         $validated = $request->validated();
         $emailChanged = isset($validated['email']) && $validated['email'] !== $user->email;
 
+        $hasConsentInput = array_key_exists('openmrs_consent', $validated);
+        $consentValue = $hasConsentInput ? $validated['openmrs_consent'] : null;
+        unset($validated['openmrs_consent']);
+
         if (isset($validated['nik'])) {
             $validated['nik_hash'] = User::hashNik($validated['nik']);
         }
@@ -33,7 +39,22 @@ class ProfileController extends Controller
             $validated['email_verification_pending'] = true;
         }
 
-        $user->forceFill($validated)->save();
+        DB::transaction(function () use ($user, $validated, $hasConsentInput, $consentValue): void {
+            $attributes = $validated;
+
+            if ($hasConsentInput) {
+                if ($consentValue === true) {
+                    if ($user->openmrs_consent_at === null) {
+                        $attributes['openmrs_consent_at'] = now();
+                    }
+                } else {
+                    $attributes['openmrs_consent_at'] = null;
+                }
+            }
+
+            $user->forceFill($attributes)->save();
+            app(PatientProvisioningService::class)->evaluateAndSchedule($user);
+        });
 
         /** @var ActivityLogService $activityLog */
         $activityLog = app(ActivityLogService::class);
@@ -62,6 +83,17 @@ class ProfileController extends Controller
         }
 
         return $this->success('Profile updated successfully.', $user->fresh());
+    }
+
+    public function openmrsStatus(Request $request, PatientProvisioningService $provisioningService): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        return $this->success(
+            'OpenMRS patient integration status retrieved successfully.',
+            $provisioningService->getPatientStatusSummary($user),
+        );
     }
 
     public function uploadPhoto(UploadProfilePhotoRequest $request): JsonResponse
