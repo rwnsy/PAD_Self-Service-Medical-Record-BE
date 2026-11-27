@@ -199,18 +199,18 @@ class OpenMrsProvisioningStatus extends Command
             $errors[] = 'OPENMRS_PATIENT_IDENTIFIER_TYPE_UUID is missing or not a valid UUID';
         }
 
-        $locationRaw = config('services.openmrs.patient_provisioning.identifier_location_uuid');
-        $locationUuid = is_string($locationRaw) && trim($locationRaw) !== '' ? trim($locationRaw) : null;
-        $locationStatus = 'not configured (optional)';
-        $locationValid = true;
-        if ($locationUuid !== null) {
-            if ($this->isValidUuid($locationUuid)) {
-                $locationStatus = 'configured (valid UUID)';
-            } else {
-                $locationStatus = 'INVALID UUID';
-                $locationValid = false;
-                $errors[] = 'OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is not a valid UUID';
-            }
+        $locationUuid = trim((string) config('services.openmrs.patient_provisioning.identifier_location_uuid', ''));
+        if ($locationUuid === '') {
+            $locationStatus = 'MISSING (required)';
+            $locationValid = false;
+            $errors[] = 'OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is required';
+        } elseif ($this->isValidUuid($locationUuid)) {
+            $locationStatus = 'configured (valid UUID)';
+            $locationValid = true;
+        } else {
+            $locationStatus = 'INVALID UUID';
+            $locationValid = false;
+            $errors[] = 'OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is not a valid UUID';
         }
 
         $prefix = (string) config('services.openmrs.patient_provisioning.identifier_prefix', 'MR');

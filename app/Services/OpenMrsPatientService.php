@@ -114,7 +114,7 @@ class OpenMrsPatientService
     /**
      * Periksa apakah konfigurasi provisioning OpenMRS mengizinkan pengiriman POST.
      *
-     * @return array{identifier_type_uuid: string, location_uuid: string|null}
+     * @return array{identifier_type_uuid: string, location_uuid: string}
      */
     public function validateProvisioningPrerequisites(): array
     {
@@ -128,10 +128,8 @@ class OpenMrsPatientService
             throw new RuntimeException(self::ERROR_CONFIG_INCOMPLETE);
         }
 
-        $locationRaw = config('services.openmrs.patient_provisioning.identifier_location_uuid');
-        $locationUuid = is_string($locationRaw) && trim($locationRaw) !== '' ? trim($locationRaw) : null;
-
-        if ($locationUuid !== null && ! $this->isValidUuid($locationUuid)) {
+        $locationUuid = trim((string) config('services.openmrs.patient_provisioning.identifier_location_uuid', ''));
+        if (! $this->isValidUuid($locationUuid)) {
             throw new RuntimeException(self::ERROR_CONFIG_INCOMPLETE);
         }
 
@@ -166,11 +164,8 @@ class OpenMrsPatientService
             'identifier' => $identifier,
             'identifierType' => $prereqs['identifier_type_uuid'],
             'preferred' => true,
+            'location' => $prereqs['location_uuid'],
         ];
-
-        if ($prereqs['location_uuid'] !== null) {
-            $identifierPayload['location'] = $prereqs['location_uuid'];
-        }
 
         return [
             'person' => [

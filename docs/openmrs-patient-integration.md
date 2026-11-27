@@ -55,9 +55,46 @@ flowchart TD
    - Jika field `openmrs_consent` tidak dikirim pada update profil berikutnya, consent yang sudah ada tetap dipertahankan.
    - Jika `"openmrs_consent": false` dikirim, `openmrs_consent_at` diubah menjadi `null`, provisioning baru dihentikan, namun `patient_uuid` dan Patient di OpenMRS yang sudah terbentuk **tidak dihapus**.
 2. **Pembuatan Patient Otomatis (`ProvisionOpenMrsPatientJob`)**:
-   - Saat `name`, `gender` (`MALE`/`FEMALE`), `date_of_birth`, dan `openmrs_consent_at` lengkap, `PatientProvisioningService::evaluateAndSchedule()` menghasilkan identifier deterministik (`MR000001Y`), mengubah status ke `pending`, dan menjadwalkan `ProvisionOpenMrsPatientJob` (`afterCommit()`).
-   - Job melakukan *pre-flight GET reconciliation* (`GET /ws/rest/v1/patient?identifier=...`), mengirim `POST /ws/rest/v1/patient`, menyimpan `patient_uuid`, dan mengubah status menjadi `linked`.
-   - Saat status berubah menjadi `linked`, seluruh antrean pengukuran klinis (`clinical_record_syncs` berstatus `pending`) milik user tersebut otomatis dijadwalkan untuk disinkronkan ke OpenMRS.
+   - Saat `name`, `gender` (`MALE`/`FEMALE`), `date_of_birth`, dan `openmrs_consent_at` lengkap, `PatientProvisioningService::evaluateAndSchedule()` menghasilkan identifier deterministik (mis. `MR000001N` dengan algoritma `luhn_mod30`), mengubah status ke `pending`, dan menjadwalkan `ProvisionOpenMrsPatientJob` (`afterCommit()`).
+   - Pada Tahap 2, Job memvalidasi prasyarat konfigurasi lokal (`OpenMrsPatientService::validateProvisioningPrerequisites()`), termasuk memastikan `OPENMRS_PATIENT_PROVISIONING_ENABLED=true`, `OPENMRS_PATIENT_IDENTIFIER_TYPE_UUID` valid, dan **`OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` wajib terisi UUID valid**. Jika `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` kosong atau tidak valid, Job langsung berhenti dengan `status = failed` dan `last_error_code = provisioning_config_incomplete` tanpa mengirim request HTTP ke OpenMRS.
+   - Jika prasyarat valid, Job melakukan *pre-flight GET reconciliation* (`GET /ws/rest/v1/patient?identifier=...`), mengirim `POST /ws/rest/v1/patient`, menyimpan `patient_uuid` (serta `person_uuid` bila tersedia pada representasi), dan mengubah status menjadi `linked`.
+   - Saat status berubah menjadi `linked`, seluruh antrean pengukuran klinis (`clinical_record_syncs` berstatus `pending`) milik user tersebut otomatis dijadwalkan untuk disinkronkan ke OpenMRS (apabila `OPENMRS_VITAL_SIGNS_SYNC_ENABLED=true`).
+
+### 4.1 Bentuk Payload Final `POST /ws/rest/v1/patient` & Aturan Tipe Identifier `"OpenMRS ID"`
+
+```json
+{
+  "person": {
+    "names": [
+      {
+        "givenName": "<kata depan / seluruh kata sebelum kata terakhir, atau nama tunggal>",
+        "familyName": "<kata terakhir, atau '-' jika nama hanya satu kata>"
+      }
+    ],
+    "gender": "<'M' | 'F'>",
+    "birthdate": "<YYYY-MM-DD>"
+  },
+  "identifiers": [
+    {
+      "identifier": "<PREFIX + 6-digit link_id + check digit Luhn Mod-30, mis. MR000001N>",
+      "identifierType": "05a29f94-c0ed-11e2-94be-8c13b969e334",
+      "preferred": true,
+      "location": "<UUID Location wajib dari OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID>"
+    }
+  ]
+}
+```
+
+- **Kewajiban `identifiers[0].location` pada Tipe Identifier `"OpenMRS ID"` (`05a29f94-c0ed-11e2-94be-8c13b969e334`)** (*Verified against OpenMRS server*):
+  - Pada server OpenMRS 2.4.2 uji, tipe identifier `"OpenMRS ID"` memiliki `locationBehavior = null` (default OpenMRS Core: `LocationBehavior.REQUIRED`) dan validator `org.openmrs.module.idgen.validator.LuhnMod30IdentifierValidator`.
+  - Berdasarkan uji manual 3 varian payload terhadap server OpenMRS (*Verified against OpenMRS server*):
+    1. Varian A (tanpa `identifiers[0].location`, tanpa `names[0].preferred`) → dijawab **HTTP 500** (bukan HTTP 400) dan pasien tidak terbentuk (`GET /ws/rest/v1/patient?identifier=...` mengembalikan `0` hasil).
+    2. Varian B (dengan `names[0].preferred = true`, tanpa `identifiers[0].location`) → dijawab **HTTP 500** dan pasien tidak terbentuk (`0` hasil).
+    3. Varian C (dengan `identifiers[0].location` berisi UUID Location valid) → dijawab **HTTP 201 Created** dan pasien terbentuk di server.
+  - Oleh karena itu, **`OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` bersifat wajib** dan selalu dikirim pada `identifiers[0].location`.
+- **Aturan Pemecahan Nama Satu Kata (`splitPersonName`)** (*Verified against OpenMRS server*):
+  - Jika nama pengguna di Laravel hanya terdiri dari satu kata (mis. `"Nama"`), aplikasi mengirim `givenName: "Nama"` dan `familyName: "-"`.
+  - Payload ini diterima oleh server OpenMRS 2.4.2 dan pasien ditampilkan sebagai `"Nama -"` pada UI OpenMRS (*Verified against OpenMRS server*).
 
 ---
 
@@ -185,11 +222,12 @@ OPENMRS_STRICT_SSRF=true
 # Automatic Patient Provisioning (Default: false)
 OPENMRS_PATIENT_PROVISIONING_ENABLED=false
 OPENMRS_PATIENT_SYNC_DEMOGRAPHICS=false
-OPENMRS_PATIENT_IDENTIFIER_TYPE_UUID=
+OPENMRS_PATIENT_IDENTIFIER_TYPE_UUID=05a29f94-c0ed-11e2-94be-8c13b969e334
+# WAJIB diisi UUID Location yang valid dari OpenMRS (Administration > Manage Locations)
 OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID=
 OPENMRS_PATIENT_IDENTIFIER_PREFIX=MR
 OPENMRS_PATIENT_IDENTIFIER_CHECK_DIGIT=luhn_mod30
-OPENMRS_PATIENT_PROVISIONING_QUEUE=default
+OPENMRS_PATIENT_PROVISIONING_QUEUE=openmrs-provisioning
 
 # Vital Signs Encounter & Observation Sync (Default: false)
 OPENMRS_VITAL_SIGNS_SYNC_ENABLED=false
@@ -205,6 +243,16 @@ OPENMRS_CONCEPT_SYSTOLIC_BP_UUID=
 OPENMRS_CONCEPT_DIASTOLIC_BP_UUID=
 OPENMRS_VITAL_SIGNS_QUEUE=default
 ```
+
+### 14.1 Cara Memilih `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` dan Perilaku `readiness`
+- **Cara memilih Location UUID yang tepat**:
+  - Buka UI OpenMRS sebagai administrator melalui menu **Administration > Manage Locations** (atau **Configure Metadata > Manage Locations**), lalu pilih lokasi fasilitas/klinik yang sesuai untuk pendaftaran pasien mandiri dan salin **UUID**-nya.
+  - **Jangan** memilih sembarang location pertama dari hasil `GET /ws/rest/v1/location?limit=1` untuk konfigurasi tetap aplikasi tanpa memastikan lokasi tersebut memang diperuntukkan bagi identifier pasien.
+- **Validasi & Perilaku `readiness`**:
+  - `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` wajib berupa UUID yang valid.
+  - Jika kosong: `php artisan openmrs:provisioning-status` menampilkan `identifier_location_uuid: MISSING (required)` dan `readiness: NOT READY` dengan alasan `- OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is required`.
+  - Jika terisi nilai yang bukan format UUID: menampilkan `identifier_location_uuid: INVALID UUID` dan `readiness: NOT READY` dengan alasan `- OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is not a valid UUID`.
+  - Apabila `ProvisionOpenMrsPatientJob` tetap berjalan ketika variabel ini kosong atau tidak valid, Job langsung berhenti pada Tahap 2 dengan `status = failed` dan `last_error_code = provisioning_config_incomplete` tanpa membuat request HTTP ke OpenMRS.
 
 ---
 
@@ -244,18 +292,31 @@ OPENMRS_VITAL_SIGNS_QUEUE=default
 
 ---
 
-## 16. Cara Menjalankan Queue Worker & Audit Status
+## 16. Cara Menjalankan Queue Worker, Audit Status, dan Prosedur Pemulihan (`needs_reconciliation`)
 
 ```powershell
-# Periksa kesiapan konfigurasi serta jumlah antrean provisioning & clinical sync
+# 1. Bersihkan cache config setiap kali mengubah .env, lalu periksa readiness (harus READY)
+php artisan config:clear
 php artisan openmrs:provisioning-status
 
-# Jalankan queue worker untuk memproses ProvisionOpenMrsPatientJob, SyncOpenMrsPatientDemographicsJob, dan SyncClinicalMeasurementsJob
-php artisan queue:work --queue=default --tries=1
-
-# Jalankan recovery berbasis rekonsiliasi GET jika terdapat record needs_reconciliation atau stale provisioning
-php artisan openmrs:provisioning-status --recover --stale-minutes=10
+# 2. Jalankan queue worker terisolasi khusus antrean provisioning pasien
+php artisan queue:work --queue=openmrs-provisioning --tries=1
 ```
+
+### 16.1 Prosedur Pemulihan Record `needs_reconciliation`
+Apabila terdapat baris `openmrs_patient_links` berstatus `needs_reconciliation` (misalnya akibat kegagalan `http_500` saat `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` belum diisi):
+1. **Rekonsiliasi `GET` tanpa menjadwalkan ulang (`--recover --no-requeue`)**:
+   ```powershell
+   php artisan openmrs:provisioning-status --recover --no-requeue
+   ```
+   - Perintah ini meminta konfirmasi interaktif (`y/n`) lalu **hanya mengirim request `GET /ws/rest/v1/patient?identifier=<patient_identifier>`** ke OpenMRS (tidak pernah mengirim `POST`).
+   - Jika pasien dengan identifier tersebut sudah ada di OpenMRS, baris otomatis ditautkan menjadi `linked` (`reconciled_linked`).
+   - Jika pasien belum ada di OpenMRS (`0` hasil), status baris diubah dari `needs_reconciliation` menjadi **`failed`** dengan `last_error_code = reconciled_not_found` (`marked_failed`).
+   - Mode `--recover --no-requeue` tetap diizinkan berjalan walaupun prasyarat provisioning belum lengkap (selama konfigurasi koneksi OpenMRS aktif valid), sedangkan **`--recover` tanpa `--no-requeue` (dengan re-queue otomatis) akan ditolak (`FAILURE`) apabila prasyarat provisioning seperti `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` belum lengkap**.
+2. **Lengkapi konfigurasi & picu provisioning ulang**:
+   - Setelah `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` diisi dengan UUID Location yang valid, jalankan `php artisan config:clear` dan pastikan `php artisan openmrs:provisioning-status` menampilkan `readiness: READY`.
+   - Karena baris sudah berstatus `failed` (`reconciled_not_found`), saat pengguna memperbarui profil (`PUT/PATCH /api/profile` dengan `openmrs_consent: true`), `PatientProvisioningService::evaluateAndSchedule()` akan mengembalikan status ke `pending` (dengan mempertahankan `patient_identifier` yang sama) dan men-dispatch `ProvisionOpenMrsPatientJob` ke antrean `openmrs-provisioning`.
+   - Sebagai alternatif dalam satu langkah apabila `readiness: READY` sudah terpenuhi, operator juga dapat menjalankan `php artisan openmrs:provisioning-status --recover` (tanpa `--no-requeue`) yang akan memverifikasi via `GET` lalu langsung mengantrekan ulang baris yang belum terbentuk di OpenMRS ke status `pending` (`requeued_pending`).
 
 ---
 
@@ -265,8 +326,8 @@ php artisan openmrs:provisioning-status --recover --stale-minutes=10
 # Jalankan test integrasi hybrid OpenMRS (BMI, BP, Encounter/Obs, Profile Sync, Calorie History, Unified Medical History)
 php artisan test tests/Feature/OpenMrsHybridIntegrationTest.php --compact
 
-# Jalankan test patient provisioning & consent
-php artisan test tests/Feature/OpenMrsPatientProvisioningTest.php --compact
+# Jalankan test patient provisioning, consent, dan generator Luhn Mod-30
+php artisan test --compact tests/Feature/OpenMrsPatientProvisioningTest.php tests/Unit/OpenMrsPatientServiceLuhnMod30Test.php
 
 # Jalankan seluruh test suite
 php artisan test --compact
@@ -274,16 +335,16 @@ php artisan test --compact
 
 ---
 
-## 18. Status Fitur dan Blocker Konfigurasi
+## 18. Matriks Verifikasi & Status Fitur
 
-| Fitur | Status Implementasi Kode | Status Automated Test (Mock/Fake) | Status Verifikasi Live Server OpenMRS | Keterangan / Blocker Live Server |
+| Komponen / Alur | Status Implementasi Kode | Status Verifikasi Automated Test (`Http::fake`) | Status Verifikasi Live Server OpenMRS | Keterangan & Bukti Verifikasi |
 |---|---|---|---|---|
-| Registrasi, Login, Profil & Explicit Consent (`openmrs_consent`) | **Selesai** | **Lulus** | Belum diverifikasi live | Siap digunakan. |
-| Automatic Patient Provisioning (`openmrs_patient_links`) | **Selesai** | **Lulus** | Terhambat konfigurasi | Membutuhkan pengisian `openmrs_configs` lokal & `OPENMRS_PATIENT_IDENTIFIER_TYPE_UUID`. Menyimpan `patient_uuid` dan `person_uuid` secara terpisah. |
-| Sinkronisasi Perubahan Demografis ke Person OpenMRS | **Selesai** | **Lulus** | Terhambat konfigurasi | Memverifikasi `person_uuid` dari representasi Patient OpenMRS dan memperbarui `POST /ws/rest/v1/person/{person_uuid}` tanpa membuat Patient baru. |
-| Perhitungan BMI & Skrining Tekanan Darah di Laravel | **Selesai** | **Lulus** | N/A (Lokal Laravel) | Berjalan penuh. |
-| Sinkronisasi Tinggi, Berat, Sistolik, Diastolik ke Encounter & Observation OpenMRS | **Selesai** | **Lulus** | Terhambat metadata UUID | Memvalidasi `encounter_type_uuid`, `location_uuid`, pasangan `provider_uuid`+`encounter_role_uuid` (jika dikonfigurasi), Concept UUID, serta mengonfirmasi seluruh `observation_uuids` sebelum menandai `synced`. |
-| Update & Delete `HealthRecord` Tersinkron (`PUT/PATCH/DELETE /api/health-records/{id}`) | **Selesai** | **Lulus** | Terhambat metadata UUID | Melakukan soft-void Encounter lama di OpenMRS terlebih dahulu, membatalkan perubahan (`503`) jika void gagal agar data tidak hilang/desinkron, dan membuat revisi sinkronisasi baru saat update. |
-| Riwayat BMI & Tensi Klinis dari OpenMRS (`GET /api/health-records/clinical`) | **Selesai** | **Lulus** | Terhambat metadata UUID | Memasangkan tinggi & berat hanya dari Encounter yang sama. |
-| Estimasi Kalori Foto Makanan & Riwayat CRUD di Laravel | **Selesai** | **Lulus** | N/A (Lokal Laravel) | Tersimpan di PostgreSQL & private disk (`source = dummy`), tidak dikirim ke OpenMRS. |
-| Riwayat Kesehatan Self-Reported & Gabungan (`GET /api/medical-history`) | **Selesai** | **Lulus** | Terhambat koneksi live | Memisahkan `openmrs` (`clinical`) vs `self_reported` (`patient_reported`), dan tetap menyajikan data `self_reported` sebagai partial response (`meta.is_partial = true`, `source_status.openmrs = 'unavailable'`) ketika OpenMRS gagal. |
+| Registrasi, Login, Profil & Explicit Consent (`openmrs_consent`) | **Selesai** | *Verified by automated test* | *Verified by local execution* | Inisialisasi `openmrs_patient_links` (`awaiting_profile` -> `awaiting_consent` -> `pending`) tanpa memblokir autentikasi. |
+| Generator Check Digit Identifier (`luhn_mod30`, himpunan base-30 IdGen) | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | `10001 -> V`, `MR000001 -> N`, `MR000002 -> L`; identifier diterima oleh validator `LuhnMod30IdentifierValidator` pada tipe `"OpenMRS ID"`. |
+| Kewajiban `identifiers[0].location` pada `POST /ws/rest/v1/patient` | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | Uji manual 3 varian payload: tanpa `location` (HTTP 500, 0 pasien), dengan `names[0].preferred` tanpa `location` (HTTP 500, 0 pasien), dengan `location` valid (HTTP 201 Created). `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` wajib diisi UUID valid. |
+| Pemecahan Nama Satu Kata (`familyName: "-"`) | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | Nama satu kata dikirim dengan `familyName: "-"` dan diterima oleh OpenMRS 2.4.2 (tampil sebagai `"<Nama> -"` di UI OpenMRS). |
+| Automatic Patient Provisioning End-to-End (`ProvisionOpenMrsPatientJob`) | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | End-to-end terbukti: pre-flight `GET` berdasarkan identifier, `POST /ws/rest/v1/patient` dengan `location`, pasien terbentuk dan terlihat di server OpenMRS, status lokal menjadi `linked`. |
+| Sinkronisasi Perubahan Demografis (`SyncOpenMrsPatientDemographicsJob`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Flag `OPENMRS_PATIENT_SYNC_DEMOGRAPHICS=false` saat ini; update `POST /ws/rest/v1/person/{person_uuid}` belum diuji live ke server OpenMRS. |
+| Sinkronisasi Tanda Vital BMI & Tekanan Darah (`SyncClinicalMeasurementsJob`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Flag `OPENMRS_VITAL_SIGNS_SYNC_ENABLED=false` saat ini; pengiriman `POST /ws/rest/v1/encounter` belum diuji live ke server OpenMRS. |
+| Soft-Void Encounter pada Update/Delete Pengukuran (`voidEncounter`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Pengiriman `DELETE /ws/rest/v1/encounter/{uuid}?reason=...` belum diuji live ke server OpenMRS. |
+| Perhitungan BMI, Skrining Tensi, Estimasi Kalori Makanan, & Riwayat Mandiri (`self_reported`) | **Selesai** | *Verified by automated test* | N/A (Lokal PostgreSQL Laravel) | Berjalan penuh di database PostgreSQL Laravel. |

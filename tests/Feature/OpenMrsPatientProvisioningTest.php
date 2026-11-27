@@ -741,6 +741,49 @@ test('remote POST is blocked when identifier_type_uuid is invalid or OpenMRS act
     Http::assertNothingSent();
 });
 
+test('remote POST is blocked when identifier_location_uuid is empty or not a valid UUID and marks status failed with provisioning_config_incomplete', function () {
+    provisionOpenMrsConfig();
+    Queue::fake();
+
+    // Kasus 1: identifier_location_uuid kosong ('')
+    config(['services.openmrs.patient_provisioning.identifier_location_uuid' => '']);
+
+    $user1 = provisionTestUser([
+        'name' => 'ZZ Lokasi Kosong',
+        'gender' => 'MALE',
+        'date_of_birth' => '1991-03-15',
+        'openmrs_consent_at' => now(),
+    ]);
+
+    $link1 = app(PatientProvisioningService::class)->evaluateAndSchedule($user1);
+    app()->call([new ProvisionOpenMrsPatientJob($user1->user_id), 'handle']);
+
+    $link1->refresh();
+    expect($link1->status)->toBe(OpenmrsPatientLink::StatusFailed)
+        ->and($link1->last_error_code)->toBe(OpenMrsPatientService::ERROR_CONFIG_INCOMPLETE)
+        ->and($link1->patient_uuid)->toBeNull();
+
+    // Kasus 2: identifier_location_uuid bukan UUID valid
+    config(['services.openmrs.patient_provisioning.identifier_location_uuid' => 'not-a-valid-location-uuid']);
+
+    $user2 = provisionTestUser([
+        'name' => 'ZZ Lokasi Invalid',
+        'gender' => 'FEMALE',
+        'date_of_birth' => '1992-07-20',
+        'openmrs_consent_at' => now(),
+    ]);
+
+    $link2 = app(PatientProvisioningService::class)->evaluateAndSchedule($user2);
+    app()->call([new ProvisionOpenMrsPatientJob($user2->user_id), 'handle']);
+
+    $link2->refresh();
+    expect($link2->status)->toBe(OpenmrsPatientLink::StatusFailed)
+        ->and($link2->last_error_code)->toBe(OpenMrsPatientService::ERROR_CONFIG_INCOMPLETE)
+        ->and($link2->patient_uuid)->toBeNull();
+
+    Http::assertNothingSent();
+});
+
 test('pre-flight reconciliation links existing OpenMRS patient by identifier without sending POST', function () {
     provisionOpenMrsConfig();
 
@@ -1177,4 +1220,69 @@ test('openmrs:provisioning-status reports status counts without PHI and requires
     // Pastikan command recovery hanya mengirim GET, tidak pernah mengirim POST langsung
     Http::assertNotSent(fn (Request $req) => $req->method() === 'POST');
     Queue::assertPushed(ProvisionOpenMrsPatientJob::class, fn (ProvisionOpenMrsPatientJob $job) => $job->userId === $user2->user_id);
+});
+
+test('openmrs:provisioning-status reports NOT READY when identifier_location_uuid is empty, rejects --recover with re-queue, allows --recover --no-requeue via GET, and reports READY when configured', function () {
+    Queue::fake();
+    provisionOpenMrsConfig();
+    config(['services.openmrs.patient_provisioning.identifier_location_uuid' => '']);
+
+    $user = provisionTestUser([
+        'name' => 'ZZ Rekonsiliasi Lokasi Kosong',
+        'gender' => 'MALE',
+        'date_of_birth' => '1990-01-15',
+        'openmrs_consent_at' => now(),
+    ]);
+
+    $link = OpenmrsPatientLink::query()->create([
+        'user_id' => $user->user_id,
+        'patient_identifier' => 'MR000701R',
+        'status' => OpenmrsPatientLink::StatusNeedsReconciliation,
+        'link_source' => OpenmrsPatientLink::SourceSelfCreated,
+        'attempt_count' => 1,
+        'last_attempt_at' => now()->subMinutes(15),
+        'last_error_code' => 'http_500',
+    ]);
+
+    Http::fake([
+        'openmrs.example.com/ws/rest/v1/patient?*' => Http::response(['results' => []], 200),
+    ]);
+
+    // 1. Saat location kosong, status menampilkan MISSING (required) dan NOT READY
+    $this->artisan('openmrs:provisioning-status')
+        ->expectsOutputToContain('identifier_location_uuid: MISSING (required)')
+        ->expectsOutputToContain('readiness: NOT READY')
+        ->expectsOutputToContain('OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is required')
+        ->assertSuccessful();
+
+    Http::assertNothingSent();
+
+    // 2. --recover (dengan re-queue default) ditolak saat location kosong
+    $this->artisan('openmrs:provisioning-status --recover')
+        ->expectsOutputToContain('Recovery dengan re-queue dibatalkan: Prasyarat konfigurasi provisioning belum lengkap (OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is required).')
+        ->assertFailed();
+
+    Http::assertNothingSent();
+    expect($link->fresh()->status)->toBe(OpenmrsPatientLink::StatusNeedsReconciliation);
+
+    // 3. --recover --no-requeue tetap diizinkan berjalan (hanya GET) saat location kosong
+    $this->artisan('openmrs:provisioning-status --recover --no-requeue')
+        ->expectsConfirmation('Lanjutkan rekonsiliasi GET ke OpenMRS untuk 1 record?', 'yes')
+        ->expectsOutputToContain('marked_failed: 1')
+        ->assertSuccessful();
+
+    expect($link->fresh()->status)->toBe(OpenmrsPatientLink::StatusFailed)
+        ->and($link->fresh()->last_error_code)->toBe('reconciled_not_found');
+
+    Http::assertSentCount(1);
+    Http::assertNotSent(fn (Request $req) => $req->method() === 'POST');
+    Queue::assertNothingPushed();
+
+    // 4. Saat identifier_location_uuid diisi UUID valid, readiness menjadi READY
+    config(['services.openmrs.patient_provisioning.identifier_location_uuid' => 'aff27d58-a15c-49a6-9beb-d30dcfc0c66e']);
+
+    $this->artisan('openmrs:provisioning-status')
+        ->expectsOutputToContain('identifier_location_uuid: configured (valid UUID)')
+        ->expectsOutputToContain('readiness: READY')
+        ->assertSuccessful();
 });
