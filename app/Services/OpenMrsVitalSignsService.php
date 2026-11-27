@@ -106,7 +106,10 @@ class OpenMrsVitalSignsService
             ]);
         });
 
-        if ($patientUuid !== null && $user->openmrs_consent_at !== null && $sync->sync_status === ClinicalRecordSync::StatusPending) {
+        if ((bool) config('services.openmrs.vital_signs.enabled', false)
+            && $patientUuid !== null
+            && $user->openmrs_consent_at !== null
+            && $sync->sync_status === ClinicalRecordSync::StatusPending) {
             $this->dispatchSyncForOutboxRecord($user, $sync);
         }
 
@@ -544,6 +547,10 @@ class OpenMrsVitalSignsService
         string $encounterUuid,
         string $reason = self::DEFAULT_VOID_REASON_DELETE,
     ): void {
+        if (! (bool) config('services.openmrs.vital_signs.enabled', false)) {
+            throw new RuntimeException(self::ERROR_NOT_ENABLED);
+        }
+
         $encounterUuid = strtolower(trim($encounterUuid));
         if (! $this->isValidUuid($encounterUuid)) {
             return;
@@ -790,6 +797,43 @@ class OpenMrsVitalSignsService
     }
 
     /**
+     * Tandai baris outbox yang sudah `synced` sebagai void tertunda (`needs_reconciliation` dengan
+     * `last_error_code = 'vital_signs_not_enabled'` dan `local_mutation_applied = true`) ketika
+     * `OPENMRS_VITAL_SIGNS_SYNC_ENABLED=false`, tanpa memanggil DELETE ke OpenMRS.
+     *
+     * @param  'update'|'delete'  $operation
+     * @param  array<string, mixed>|null  $targetAttributes
+     */
+    public function markVoidDeferredWhileDisabled(
+        ClinicalRecordSync $sync,
+        string $operation,
+        string $voidReason,
+        ?array $targetAttributes = null,
+        ?string $revisionIdempotencyKey = null,
+    ): ClinicalRecordSync {
+        $payload = is_array($sync->payload) ? $sync->payload : [];
+        $payload['_reconciliation'] = [
+            'operation' => $operation,
+            'void_reason' => $voidReason,
+            'previous_encounter_uuid' => $sync->encounter_uuid,
+            'remote_void_confirmed' => false,
+            'local_mutation_applied' => true,
+            'target_attributes' => $targetAttributes,
+            'revision_idempotency_key' => $revisionIdempotencyKey,
+            'started_at' => now()->toIso8601String(),
+        ];
+
+        $sync->forceFill([
+            'payload' => $payload,
+            'sync_status' => ClinicalRecordSync::StatusNeedsReconciliation,
+            'last_error_code' => self::ERROR_NOT_ENABLED,
+            'last_attempt_at' => now(),
+        ])->save();
+
+        return $sync;
+    }
+
+    /**
      * Tahap 2 Transaksi Terdistribusi (Remote Void Confirmed):
      * Catat bahwa OpenMRS telah mengonfirmasi void Encounter lama sebelum mutasi database lokal dijalankan.
      * Apabila commit lokal gagal setelah titik ini, status tetap `needs_reconciliation` dengan
@@ -845,6 +889,10 @@ class OpenMrsVitalSignsService
         OpenmrsConfig $config,
         bool $dispatchIfAbsent = false,
     ): string {
+        if (! (bool) config('services.openmrs.vital_signs.enabled', false)) {
+            return 'skipped';
+        }
+
         $sync = ClinicalRecordSync::query()->find($syncId);
         if ($sync === null) {
             return 'skipped';
@@ -915,7 +963,9 @@ class OpenMrsVitalSignsService
                         ? HealthRecord::query()->whereKey($sync->health_record_id)->lockForUpdate()->first()
                         : null;
 
-                    if ($healthRecord !== null && $targetAttributes !== []) {
+                    $localAlreadyApplied = (bool) ($payload['_reconciliation']['local_mutation_applied'] ?? false);
+
+                    if (! $localAlreadyApplied && $healthRecord !== null && $targetAttributes !== []) {
                         $healthRecord->update($targetAttributes);
                         $healthRecord = $healthRecord->fresh();
                     }

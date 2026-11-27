@@ -167,15 +167,19 @@ class HealthRecordController extends Controller
         $openMrs = app(OpenMrsService::class);
         $vitalSignsService = app(OpenMrsVitalSignsService::class);
         $revisionIdempotencyKey = null;
+        $vitalSignsEnabled = (bool) config('services.openmrs.vital_signs.enabled', false);
+
+        if ($wasSyncedToOpenMrs && $sync !== null) {
+            $revisionIdempotencyKey = $vitalSignsService->nextRevisionIdempotencyKey((int) $healthRecord->health_record_id);
+        }
 
         // Jika catatan sudah tersinkron ke OpenMRS, gunakan protokol Two-Phase Outbox Intent & Void:
         // 1. Commit status needs_reconciliation ('void_in_progress') beserta UUID Encounter lama & target perubahan ke DB lokal.
         // 2. Panggil DELETE (soft-void dengan reason) ke OpenMRS.
         // 3. Jika timeout/5xx, verifikasi status Encounter via GET sebelum menentukan apakah masih aktif atau butuh rekonsiliasi.
-        if ($wasSyncedToOpenMrs && $sync !== null) {
+        if ($wasSyncedToOpenMrs && $sync !== null && $vitalSignsEnabled) {
             $oldEncounterUuid = (string) $sync->encounter_uuid;
             $voidReason = OpenMrsVitalSignsService::DEFAULT_VOID_REASON_UPDATE;
-            $revisionIdempotencyKey = $vitalSignsService->nextRevisionIdempotencyKey((int) $healthRecord->health_record_id);
 
             try {
                 $sync = $vitalSignsService->beginDistributedVoidIntent(
@@ -253,10 +257,18 @@ class HealthRecordController extends Controller
 
         // Tahap 3: Jalankan mutasi database lokal PostgreSQL
         try {
-            $freshRecord = DB::transaction(function () use ($healthRecord, $targetAttributes, $wasSyncedToOpenMrs, $sync): ?HealthRecord {
+            $freshRecord = DB::transaction(function () use ($healthRecord, $targetAttributes, $wasSyncedToOpenMrs, $vitalSignsEnabled, $vitalSignsService, $revisionIdempotencyKey, $sync): ?HealthRecord {
                 $healthRecord->update($targetAttributes);
 
-                if ($wasSyncedToOpenMrs && $sync !== null) {
+                if ($wasSyncedToOpenMrs && $sync !== null && ! $vitalSignsEnabled) {
+                    $vitalSignsService->markVoidDeferredWhileDisabled(
+                        $sync,
+                        'update',
+                        OpenMrsVitalSignsService::DEFAULT_VOID_REASON_UPDATE,
+                        $targetAttributes,
+                        $revisionIdempotencyKey,
+                    );
+                } elseif ($wasSyncedToOpenMrs && $sync !== null) {
                     $payload = is_array($sync->payload) ? $sync->payload : [];
                     if (is_array($payload['_reconciliation'] ?? null)) {
                         $payload['_reconciliation']['local_mutation_applied'] = true;
@@ -344,6 +356,7 @@ class HealthRecordController extends Controller
 
         $openMrs = app(OpenMrsService::class);
         $vitalSignsService = app(OpenMrsVitalSignsService::class);
+        $vitalSignsEnabled = (bool) config('services.openmrs.vital_signs.enabled', false);
 
         if ($sync !== null) {
             if (in_array($sync->sync_status, [
@@ -356,7 +369,7 @@ class HealthRecordController extends Controller
                 );
             }
 
-            if ($wasSyncedToOpenMrs) {
+            if ($wasSyncedToOpenMrs && $vitalSignsEnabled) {
                 $oldEncounterUuid = (string) $sync->encounter_uuid;
                 $voidReason = OpenMrsVitalSignsService::DEFAULT_VOID_REASON_DELETE;
 
@@ -431,8 +444,14 @@ class HealthRecordController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($healthRecord, $sync): void {
-                if ($sync !== null) {
+            DB::transaction(function () use ($healthRecord, $sync, $wasSyncedToOpenMrs, $vitalSignsEnabled, $vitalSignsService): void {
+                if ($wasSyncedToOpenMrs && $sync !== null && ! $vitalSignsEnabled) {
+                    $vitalSignsService->markVoidDeferredWhileDisabled(
+                        $sync,
+                        'delete',
+                        OpenMrsVitalSignsService::DEFAULT_VOID_REASON_DELETE,
+                    );
+                } elseif ($sync !== null) {
                     $payload = is_array($sync->payload) ? $sync->payload : [];
                     if (is_array($payload['_reconciliation'] ?? null)) {
                         $payload['_reconciliation']['local_mutation_applied'] = true;
@@ -614,7 +633,9 @@ class HealthRecordController extends Controller
             'last_error_code' => null,
         ])->save();
 
-        if ($patientUuid !== null && $user->openmrs_consent_at !== null) {
+        if ((bool) config('services.openmrs.vital_signs.enabled', false)
+            && $patientUuid !== null
+            && $user->openmrs_consent_at !== null) {
             app(OpenMrsVitalSignsService::class)->dispatchSyncForOutboxRecord($user, $sync);
         }
     }

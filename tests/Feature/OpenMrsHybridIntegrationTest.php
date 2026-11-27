@@ -1261,3 +1261,334 @@ test('distributed transaction: request timeout after OpenMRS actually voided the
         ->and($sync->encounter_uuid)->toBe($oldEncUuid)
         ->and(HealthRecord::query()->find($healthRecordId))->toBeNull();
 });
+
+test('vital_signs.enabled false: store, update, and destroy do not send HTTP requests or dispatch jobs, apply local mutations, mark synced rows as deferred void, and skip reconciliation while disabled', function () {
+    $config = hybridOpenMrsConfig();
+    $patientUuid = '77000000-0000-4000-8000-000000000920';
+    $user = hybridLinkedUser($patientUuid);
+    Sanctum::actingAs($user);
+
+    Queue::fake();
+    Http::fake();
+
+    // Siapkan 2 catatan yang seolah sudah synced sebelumnya ketika flag masih menyala
+    $recUpdate = $user->healthRecords()->create([
+        'systolic' => 120,
+        'diastolic' => 80,
+        'warning_status' => 'NORMAL',
+        'warning_message' => 'Normal',
+        'recorded_at' => '2026-11-25T10:00:00+07:00',
+    ]);
+    $encUpdateUuid = '88000000-0000-4000-8000-000000000921';
+    $syncUpdate = ClinicalRecordSync::query()->create([
+        'user_id' => $user->user_id,
+        'health_record_id' => $recUpdate->health_record_id,
+        'patient_uuid' => $patientUuid,
+        'record_type' => ClinicalRecordSync::TypeBloodPressure,
+        'payload' => ['systolic' => 120, 'diastolic' => 80, 'recorded_at' => '2026-11-25T10:00:00+07:00'],
+        'idempotency_key' => 'health-record-'.$recUpdate->health_record_id,
+        'encounter_uuid' => $encUpdateUuid,
+        'observation_uuids' => ['systolic' => '99000000-0000-4000-8000-000000000921', 'diastolic' => '99000000-0000-4000-8000-000000000922'],
+        'sync_status' => ClinicalRecordSync::StatusSynced,
+        'synced_at' => now(),
+    ]);
+
+    $recDelete = $user->healthRecords()->create([
+        'systolic' => 126,
+        'diastolic' => 82,
+        'warning_status' => 'NORMAL',
+        'warning_message' => 'Normal',
+        'recorded_at' => '2026-11-25T11:00:00+07:00',
+    ]);
+    $encDeleteUuid = '88000000-0000-4000-8000-000000000922';
+    $syncDelete = ClinicalRecordSync::query()->create([
+        'user_id' => $user->user_id,
+        'health_record_id' => $recDelete->health_record_id,
+        'patient_uuid' => $patientUuid,
+        'record_type' => ClinicalRecordSync::TypeBloodPressure,
+        'payload' => ['systolic' => 126, 'diastolic' => 82, 'recorded_at' => '2026-11-25T11:00:00+07:00'],
+        'idempotency_key' => 'health-record-'.$recDelete->health_record_id,
+        'encounter_uuid' => $encDeleteUuid,
+        'observation_uuids' => ['systolic' => '99000000-0000-4000-8000-000000000923', 'diastolic' => '99000000-0000-4000-8000-000000000924'],
+        'sync_status' => ClinicalRecordSync::StatusSynced,
+        'synced_at' => now(),
+    ]);
+
+    // Matikan kill-switch vital signs
+    config(['services.openmrs.vital_signs.enabled' => false]);
+
+    // (c) Store record baru saat flag false: baris outbox pending tercatat, tetapi tidak men-dispatch job
+    $this->postJson('/api/health-records', [
+        'systolic' => 118,
+        'diastolic' => 78,
+        'recorded_at' => '2026-11-25T12:00:00+07:00',
+    ])->assertCreated();
+
+    Queue::assertNothingPushed();
+    Http::assertNothingSent();
+
+    // (a) Update pada record yang sudah synced saat flag false:
+    // - tidak ada DELETE/HTTP request ke OpenMRS
+    // - tidak ada job yang di-dispatch
+    // - data lokal berubah
+    // - baris sync lama menjadi needs_reconciliation dengan last_error_code = vital_signs_not_enabled dan local_mutation_applied = true
+    $this->patchJson("/api/health-records/{$recUpdate->health_record_id}", [
+        'systolic' => 134,
+        'diastolic' => 86,
+    ])->assertOk()
+        ->assertJsonPath('data.systolic', 134)
+        ->assertJsonPath('data.diastolic', 86);
+
+    $syncUpdate->refresh();
+    expect($syncUpdate->sync_status)->toBe(ClinicalRecordSync::StatusNeedsReconciliation)
+        ->and($syncUpdate->last_error_code)->toBe(OpenMrsVitalSignsService::ERROR_NOT_ENABLED)
+        ->and($syncUpdate->encounter_uuid)->toBe($encUpdateUuid)
+        ->and($syncUpdate->payload['_reconciliation']['operation'] ?? null)->toBe('update')
+        ->and($syncUpdate->payload['_reconciliation']['remote_void_confirmed'] ?? true)->toBeFalse()
+        ->and($syncUpdate->payload['_reconciliation']['local_mutation_applied'] ?? false)->toBeTrue();
+
+    // (a) Destroy pada record yang sudah synced saat flag false:
+    // - tidak ada DELETE/HTTP request ke OpenMRS
+    // - data lokal terhapus
+    // - baris sync menjadi needs_reconciliation dengan last_error_code = vital_signs_not_enabled dan local_mutation_applied = true
+    $this->deleteJson("/api/health-records/{$recDelete->health_record_id}")
+        ->assertOk();
+
+    expect(HealthRecord::query()->find($recDelete->health_record_id))->toBeNull();
+
+    $syncDelete->refresh();
+    expect($syncDelete->sync_status)->toBe(ClinicalRecordSync::StatusNeedsReconciliation)
+        ->and($syncDelete->last_error_code)->toBe(OpenMrsVitalSignsService::ERROR_NOT_ENABLED)
+        ->and($syncDelete->encounter_uuid)->toBe($encDeleteUuid)
+        ->and($syncDelete->payload['_reconciliation']['operation'] ?? null)->toBe('delete')
+        ->and($syncDelete->payload['_reconciliation']['remote_void_confirmed'] ?? true)->toBeFalse()
+        ->and($syncDelete->payload['_reconciliation']['local_mutation_applied'] ?? false)->toBeTrue();
+
+    Queue::assertNothingPushed();
+    Http::assertNothingSent();
+
+    // (d) reconcileClinicalRecordSync mengembalikan 'skipped' tanpa HTTP request saat flag false
+    $vitalService = app(OpenMrsVitalSignsService::class);
+    expect($vitalService->reconcileClinicalRecordSync($syncUpdate->id, $config, dispatchIfAbsent: true))->toBe('skipped')
+        ->and($vitalService->reconcileClinicalRecordSync($syncDelete->id, $config, dispatchIfAbsent: true))->toBe('skipped');
+
+    // Pemanggilan voidEncounter() langsung saat flag false juga ditolak sebelum menyentuh HTTP
+    expect(fn () => $vitalService->voidEncounter($config, $encUpdateUuid))
+        ->toThrow(RuntimeException::class, OpenMrsVitalSignsService::ERROR_NOT_ENABLED);
+
+    Http::assertNothingSent();
+
+    // Command openmrs:provisioning-status menampilkan keterangan void tertunda tanpa mengubah hitungan existing
+    $this->artisan('openmrs:provisioning-status')
+        ->expectsOutputToContain('needs_reconciliation: 2')
+        ->expectsOutputToContain('void tertunda menunggu OPENMRS_VITAL_SIGNS_SYNC_ENABLED=true')
+        ->assertSuccessful();
+});
+
+test('vital_signs.enabled true recovery of deferred void (case e): processes deferred update and delete voids with single DELETE without purge, no duplicate revision rows, and does not overwrite subsequent local edits', function () {
+    $config = hybridOpenMrsConfig();
+    $patientUuid = '77000000-0000-4000-8000-000000000930';
+    $user = hybridLinkedUser($patientUuid);
+    Sanctum::actingAs($user);
+
+    Queue::fake();
+
+    // 1. Siapkan 1 catatan untuk di-update dan 1 catatan untuk di-delete yang keduanya sudah synced
+    $recUpdate = $user->healthRecords()->create([
+        'systolic' => 120,
+        'diastolic' => 80,
+        'warning_status' => 'NORMAL',
+        'warning_message' => 'Normal',
+        'recorded_at' => '2026-11-25T13:00:00+07:00',
+    ]);
+    $encUpdateUuid = '88000000-0000-4000-8000-000000000931';
+    $oldSyncUpdate = ClinicalRecordSync::query()->create([
+        'user_id' => $user->user_id,
+        'health_record_id' => $recUpdate->health_record_id,
+        'patient_uuid' => $patientUuid,
+        'record_type' => ClinicalRecordSync::TypeBloodPressure,
+        'payload' => ['systolic' => 120, 'diastolic' => 80, 'recorded_at' => '2026-11-25T13:00:00+07:00'],
+        'idempotency_key' => 'health-record-'.$recUpdate->health_record_id,
+        'encounter_uuid' => $encUpdateUuid,
+        'observation_uuids' => ['systolic' => '99000000-0000-4000-8000-000000000931', 'diastolic' => '99000000-0000-4000-8000-000000000932'],
+        'sync_status' => ClinicalRecordSync::StatusSynced,
+        'synced_at' => now(),
+    ]);
+
+    $recDelete = $user->healthRecords()->create([
+        'systolic' => 122,
+        'diastolic' => 81,
+        'warning_status' => 'NORMAL',
+        'warning_message' => 'Normal',
+        'recorded_at' => '2026-11-25T14:00:00+07:00',
+    ]);
+    $encDeleteUuid = '88000000-0000-4000-8000-000000000932';
+    $oldSyncDelete = ClinicalRecordSync::query()->create([
+        'user_id' => $user->user_id,
+        'health_record_id' => $recDelete->health_record_id,
+        'patient_uuid' => $patientUuid,
+        'record_type' => ClinicalRecordSync::TypeBloodPressure,
+        'payload' => ['systolic' => 122, 'diastolic' => 81, 'recorded_at' => '2026-11-25T14:00:00+07:00'],
+        'idempotency_key' => 'health-record-'.$recDelete->health_record_id,
+        'encounter_uuid' => $encDeleteUuid,
+        'observation_uuids' => ['systolic' => '99000000-0000-4000-8000-000000000933', 'diastolic' => '99000000-0000-4000-8000-000000000934'],
+        'sync_status' => ClinicalRecordSync::StatusSynced,
+        'synced_at' => now(),
+    ]);
+
+    $deleteRequests = [];
+    Http::fake([
+        'openmrs.example.com/ws/rest/v1/encounter/'.$encUpdateUuid.'*' => function (Request $request) use (&$deleteRequests, $encUpdateUuid) {
+            if ($request->method() === 'GET') {
+                return Http::response(['uuid' => $encUpdateUuid, 'voided' => false], 200);
+            }
+            if ($request->method() === 'DELETE') {
+                $deleteRequests[] = $request->url();
+
+                return Http::response(null, 204);
+            }
+
+            return Http::response([], 500);
+        },
+        'openmrs.example.com/ws/rest/v1/encounter/'.$encDeleteUuid.'*' => function (Request $request) use (&$deleteRequests, $encDeleteUuid) {
+            if ($request->method() === 'GET') {
+                return Http::response(['uuid' => $encDeleteUuid, 'voided' => false], 200);
+            }
+            if ($request->method() === 'DELETE') {
+                $deleteRequests[] = $request->url();
+
+                return Http::response(null, 204);
+            }
+
+            return Http::response([], 500);
+        },
+        'openmrs.example.com/ws/rest/v1/encounter?*' => Http::response(['results' => []], 200),
+    ]);
+
+    // 2. Matikan flag vital_signs.enabled, lalu jalankan update pertama (120/80 -> 130/85), update kedua (130/85 -> 142/92), dan delete
+    config(['services.openmrs.vital_signs.enabled' => false]);
+
+    $this->patchJson("/api/health-records/{$recUpdate->health_record_id}", [
+        'systolic' => 130,
+        'diastolic' => 85,
+    ])->assertOk();
+
+    // Update lokal kedua sementara flag masih mati (nilai terbaru adalah 142/92, sedangkan target_attributes di oldSyncUpdate adalah 130/85)
+    $this->patchJson("/api/health-records/{$recUpdate->health_record_id}", [
+        'systolic' => 142,
+        'diastolic' => 92,
+    ])->assertOk();
+
+    $this->deleteJson("/api/health-records/{$recDelete->health_record_id}")
+        ->assertOk();
+
+    Http::assertNothingSent();
+    Queue::assertNothingPushed();
+
+    // Pastikan hanya ada 1 baris revisi pending untuk recUpdate sebelum recovery dijalankan
+    $revisionsBefore = ClinicalRecordSync::query()
+        ->where('health_record_id', $recUpdate->health_record_id)
+        ->where('id', '!=', $oldSyncUpdate->id)
+        ->get();
+    expect($revisionsBefore)->toHaveCount(1)
+        ->and($revisionsBefore[0]->sync_status)->toBe(ClinicalRecordSync::StatusPending)
+        ->and($revisionsBefore[0]->payload['systolic'])->toBe(142)
+        ->and($revisionsBefore[0]->payload['diastolic'])->toBe(92);
+
+    // 3. Nyalakan flag vital_signs.enabled = true dan jalankan recovery
+    config(['services.openmrs.vital_signs.enabled' => true]);
+
+    $vitalService = app(OpenMrsVitalSignsService::class);
+    $outcomeUpdate = $vitalService->reconcileClinicalRecordSync($oldSyncUpdate->id, $config, dispatchIfAbsent: true);
+    $outcomeDelete = $vitalService->reconcileClinicalRecordSync($oldSyncDelete->id, $config, dispatchIfAbsent: true);
+
+    expect($outcomeUpdate)->toBe('reconciled_updated')
+        ->and($outcomeDelete)->toBe('reconciled_voided');
+
+    // (e.1) DELETE terkirim tepat satu kali untuk masing-masing Encounter lama, dengan reason dan TANPA purge
+    expect($deleteRequests)->toHaveCount(2)
+        ->and($deleteRequests[0])->toContain('/ws/rest/v1/encounter/'.$encUpdateUuid)
+        ->and($deleteRequests[0])->toContain('reason=')
+        ->and($deleteRequests[0])->not->toContain('purge')
+        ->and($deleteRequests[1])->toContain('/ws/rest/v1/encounter/'.$encDeleteUuid)
+        ->and($deleteRequests[1])->toContain('reason=')
+        ->and($deleteRequests[1])->not->toContain('purge');
+
+    // (e.2) Kedua baris sync lama kini berstatus voided dengan last_error_code = null
+    $oldSyncUpdate->refresh();
+    $oldSyncDelete->refresh();
+    expect($oldSyncUpdate->sync_status)->toBe(ClinicalRecordSync::StatusVoided)
+        ->and($oldSyncUpdate->last_error_code)->toBeNull()
+        ->and($oldSyncDelete->sync_status)->toBe(ClinicalRecordSync::StatusVoided)
+        ->and($oldSyncDelete->last_error_code)->toBeNull();
+
+    // (e.3) Tidak ada baris revisi dobel yang terbentuk
+    $revisionsAfter = ClinicalRecordSync::query()
+        ->where('health_record_id', $recUpdate->health_record_id)
+        ->where('id', '!=', $oldSyncUpdate->id)
+        ->get();
+    expect($revisionsAfter)->toHaveCount(1)
+        ->and($revisionsAfter[0]->id)->toBe($revisionsBefore[0]->id)
+        ->and($revisionsAfter[0]->sync_status)->toBe(ClinicalRecordSync::StatusPending);
+
+    // (e.4) Atribut lokal terbaru (142/92) TIDAK ditimpa ulang oleh target_attributes lama (130/85)
+    $recUpdate->refresh();
+    expect($recUpdate->systolic)->toBe(142)
+        ->and($recUpdate->diastolic)->toBe(92)
+        ->and($revisionsAfter[0]->payload['systolic'])->toBe(142)
+        ->and($revisionsAfter[0]->payload['diastolic'])->toBe(92);
+
+    // (e.5) Job sinkronisasi untuk baris revisi di-dispatch tepat satu kali
+    Queue::assertPushed(SyncClinicalMeasurementsJob::class, 1);
+    Queue::assertPushed(SyncClinicalMeasurementsJob::class, fn (SyncClinicalMeasurementsJob $job) => $job->syncId === $revisionsAfter[0]->id);
+});
+
+test('clinical_record_syncs row without patient_uuid is not sent to OpenMRS even when vital_signs.enabled is true', function () {
+    $config = hybridOpenMrsConfig();
+    $unlinkedUser = hybridUser([
+        'name' => 'ZZ Belum Linked',
+        'gender' => 'MALE',
+        'date_of_birth' => '1993-05-10',
+        'openmrs_consent_at' => now(),
+    ]);
+
+    OpenmrsPatientLink::query()->create([
+        'user_id' => $unlinkedUser->user_id,
+        'patient_uuid' => null,
+        'patient_identifier' => 'MR000888E',
+        'status' => OpenmrsPatientLink::StatusNeedsReconciliation,
+        'link_source' => OpenmrsPatientLink::SourceSelfCreated,
+    ]);
+
+    Sanctum::actingAs($unlinkedUser);
+    Queue::fake();
+    Http::fake();
+
+    config(['services.openmrs.vital_signs.enabled' => true]);
+
+    $resp = $this->postJson('/api/health-records', [
+        'systolic' => 121,
+        'diastolic' => 79,
+        'recorded_at' => '2026-11-25T16:00:00+07:00',
+    ])->assertCreated();
+
+    $sync = ClinicalRecordSync::query()->where('health_record_id', $resp->json('data.health_record_id'))->firstOrFail();
+    expect($sync->patient_uuid)->toBeNull()
+        ->and($sync->sync_status)->toBe(ClinicalRecordSync::StatusPending);
+
+    Queue::assertNothingPushed();
+    Http::assertNothingSent();
+
+    // Bahkan jika SyncClinicalMeasurementsJob dijalankan langsung pada baris tersebut, tidak ada request HTTP yang dikirim
+    app()->call([new SyncClinicalMeasurementsJob($sync->id), 'handle']);
+
+    $sync->refresh();
+    expect($sync->sync_status)->toBe(ClinicalRecordSync::StatusPending)
+        ->and($sync->last_error_code)->toBe(OpenMrsVitalSignsService::ERROR_PATIENT_UNLINKED)
+        ->and($sync->patient_uuid)->toBeNull();
+
+    expect(app(OpenMrsVitalSignsService::class)->reconcileClinicalRecordSync($sync->id, $config, dispatchIfAbsent: true))
+        ->toBe('skipped');
+
+    Http::assertNothingSent();
+});

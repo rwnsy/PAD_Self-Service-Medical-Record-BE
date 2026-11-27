@@ -366,6 +366,15 @@ class OpenMrsProvisioningStatus extends Command
             ] as $syncStatus) {
                 $this->line('  '.$syncStatus.': '.(int) ($syncCounts[$syncStatus] ?? 0));
             }
+
+            $deferredVoidCount = ClinicalRecordSync::query()
+                ->where('sync_status', ClinicalRecordSync::StatusNeedsReconciliation)
+                ->where('last_error_code', OpenMrsVitalSignsService::ERROR_NOT_ENABLED)
+                ->count();
+
+            if ($deferredVoidCount > 0) {
+                $this->line("  note: {$deferredVoidCount} needs_reconciliation (vital_signs_not_enabled) — void tertunda menunggu OPENMRS_VITAL_SIGNS_SYNC_ENABLED=true");
+            }
         }
     }
 
