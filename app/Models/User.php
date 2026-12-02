@@ -10,13 +10,14 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\HasApiTokens;
 
 #[Fillable(['role_id', 'name', 'email', 'password', 'phone', 'nik', 'nik_hash', 'gender', 'date_of_birth', 'google_sub', 'email_verification_pending', 'is_active'])]
-#[Hidden(['password', 'remember_token', 'phone', 'nik', 'nik_hash', 'google_sub', 'avatar_path'])]
+#[Hidden(['password', 'remember_token', 'phone', 'nik', 'nik_hash', 'google_sub', 'avatar_path', 'openmrs_consent_at'])]
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
@@ -43,6 +44,7 @@ class User extends Authenticatable
             'date_of_birth' => 'date:Y-m-d',
             'is_active' => 'boolean',
             'last_seen_at' => 'datetime',
+            'openmrs_consent_at' => 'datetime',
         ];
     }
 
@@ -107,5 +109,20 @@ class User extends Authenticatable
     public function verificationCodes(): HasMany
     {
         return $this->hasMany(VerificationCode::class, 'user_id', 'user_id');
+    }
+
+    public function openmrsPatientLink(): HasOne
+    {
+        return $this->hasOne(OpenmrsPatientLink::class, 'user_id', 'user_id');
+    }
+
+    public function clinicalRecordSyncs(): HasMany
+    {
+        return $this->hasMany(ClinicalRecordSync::class, 'user_id', 'user_id');
+    }
+
+    public function calorieEstimations(): HasMany
+    {
+        return $this->hasMany(CalorieEstimation::class, 'user_id', 'user_id');
     }
 }

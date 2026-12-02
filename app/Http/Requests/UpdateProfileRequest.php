@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Models\User;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -37,6 +38,15 @@ class UpdateProfileRequest extends FormRequest
             'nik' => ['sometimes', 'digits:16'],
             'gender' => ['sometimes', 'string', Rule::in(['MALE', 'FEMALE'])],
             'date_of_birth' => ['sometimes', 'date', 'after:1900-01-01', 'before:today'],
+            'openmrs_consent' => [
+                'sometimes',
+                'boolean',
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_bool($value)) {
+                        $fail('The '.$attribute.' field must be true or false.');
+                    }
+                },
+            ],
         ];
     }
 

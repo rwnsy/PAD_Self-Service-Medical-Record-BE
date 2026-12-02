@@ -6,6 +6,7 @@ use App\Models\IntegrationLog;
 use App\Models\OpenmrsConfig;
 use App\Models\User;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use RuntimeException;
@@ -109,25 +110,10 @@ class OpenMrsService
      */
     private function get(OpenmrsConfig $config, string $path, array $query): array
     {
-        $credential = json_decode((string) $config->credential, true);
-
-        if (! is_array($credential) || ! isset($credential['username'], $credential['password'])) {
-            throw new RuntimeException('credential_invalid');
-        }
+        $request = $this->pendingRequest($config);
 
         try {
-            app(OpenMrsUrlValidator::class)->validate($config->endpoint_url);
-        } catch (InvalidArgumentException) {
-            throw new RuntimeException('endpoint_rejected');
-        }
-
-        try {
-            $response = Http::withoutRedirecting()
-                ->connectTimeout(3)
-                ->timeout(15)
-                ->acceptJson()
-                ->withBasicAuth($credential['username'], $credential['password'])
-                ->get(rtrim($config->endpoint_url, '/').$path, $query);
+            $response = $request->get($path, $query);
         } catch (ConnectionException) {
             throw new RuntimeException('connection_failed');
         }
@@ -143,6 +129,35 @@ class OpenMrsService
         }
 
         return $json;
+    }
+
+    /**
+     * Request OpenMRS yang sudah divalidasi: kredensial Basic Auth, kebijakan SSRF, tanpa redirect,
+     * verifikasi SSL default, dan timeout ketat. Dipakai bersama oleh GET (resource list) dan
+     * OpenMrsPatientService (POST resource tunggal) agar keamanan transport tidak berbeda.
+     *
+     * @throws RuntimeException dengan tag `credential_invalid` atau `endpoint_rejected`.
+     */
+    public function pendingRequest(OpenmrsConfig $config): PendingRequest
+    {
+        $credential = json_decode((string) $config->credential, true);
+
+        if (! is_array($credential) || ! isset($credential['username'], $credential['password'])) {
+            throw new RuntimeException('credential_invalid');
+        }
+
+        try {
+            app(OpenMrsUrlValidator::class)->validate($config->endpoint_url);
+        } catch (InvalidArgumentException) {
+            throw new RuntimeException('endpoint_rejected');
+        }
+
+        return Http::baseUrl(rtrim($config->endpoint_url, '/'))
+            ->withoutRedirecting()
+            ->connectTimeout(3)
+            ->timeout(15)
+            ->acceptJson()
+            ->withBasicAuth((string) $credential['username'], (string) $credential['password']);
     }
 
     /**

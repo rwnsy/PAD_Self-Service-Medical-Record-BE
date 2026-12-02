@@ -36,15 +36,26 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
     Route::match(['put', 'patch'], '/profile', [ProfileController::class, 'update']);
+    Route::get('/profile/openmrs-status', [ProfileController::class, 'openmrsStatus']);
     Route::post('/profile/photo', [ProfileController::class, 'uploadPhoto']);
     Route::delete('/profile/photo', [ProfileController::class, 'deletePhoto']);
+    Route::get('/health-records/clinical', [HealthRecordController::class, 'clinicalHistory']);
+    Route::get('/health-records/sync-status', [HealthRecordController::class, 'syncStatus']);
     Route::apiResource('health-records', HealthRecordController::class)
         ->parameters(['health-records' => 'healthRecordId']);
     Route::get('/dashboard', [DashboardController::class, 'index']);
     Route::get('/medical-records', [MedicalRecordController::class, 'index']);
+    Route::get('/medical-history', [MedicalRecordController::class, 'combinedHistory']);
     Route::apiResource('personal-medical-records', PersonalMedicalRecordController::class)
         ->parameters(['personal-medical-records' => 'personalMedicalRecordId']);
+    Route::get('/calorie-estimation', [CalorieEstimationController::class, 'index']);
     Route::post('/calorie-estimation', [CalorieEstimationController::class, 'estimate']);
+    Route::get('/calorie-estimation/{calorieEstimationId}', [CalorieEstimationController::class, 'show'])
+        ->whereNumber('calorieEstimationId');
+    Route::match(['put', 'patch'], '/calorie-estimation/{calorieEstimationId}', [CalorieEstimationController::class, 'update'])
+        ->whereNumber('calorieEstimationId');
+    Route::delete('/calorie-estimation/{calorieEstimationId}', [CalorieEstimationController::class, 'destroy'])
+        ->whereNumber('calorieEstimationId');
 
     Route::middleware('role:ADMIN')->prefix('admin')->group(function (): void {
         // Dashboard

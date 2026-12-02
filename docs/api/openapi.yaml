@@ -320,7 +320,12 @@ paths:
 
   /profile:
     put:
-      summary: Update user profile
+      summary: Update user profile and OpenMRS integration consent
+      description: |
+        Updates user demographic profile fields and optional explicit OpenMRS integration consent (`openmrs_consent`).
+        - Sending `openmrs_consent: true` records the server timestamp (`openmrs_consent_at`) and schedules automatic OpenMRS Patient provisioning if `name`, `gender`, and `date_of_birth` are complete.
+        - Omitting `openmrs_consent` preserves any previously recorded consent state.
+        - Sending `openmrs_consent: false` revokes active consent without deleting any existing OpenMRS Patient or UUID mapping.
       tags: [Profile]
       requestBody:
         required: true
@@ -331,10 +336,12 @@ paths:
               properties:
                 name:
                   type: string
+                  maxLength: 255
                   example: Budi Santoso
                 email:
                   type: string
                   format: email
+                  maxLength: 255
                   example: budi.new@example.com
                 nik:
                   type: string
@@ -348,6 +355,10 @@ paths:
                   type: string
                   format: date
                   example: "1995-08-17"
+                openmrs_consent:
+                  type: boolean
+                  description: Explicit user consent for OpenMRS clinical record integration and patient provisioning (must be a strict boolean `true` or `false` when provided).
+                  example: true
       responses:
         '200':
           description: Profile updated successfully
