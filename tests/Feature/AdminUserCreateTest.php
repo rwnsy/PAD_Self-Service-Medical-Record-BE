@@ -4,9 +4,11 @@ use App\Models\ActivityLog;
 use App\Models\OpenmrsPatientLink;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\PatientProvisioningService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Laravel\Sanctum\Sanctum;
 
@@ -103,6 +105,7 @@ test('admin can create an ADMIN account without creating openmrs_patient_links o
         'name' => 'Admin Baru',
         'email' => 'admin.baru@example.com',
         'password' => 'AdminSecret123',
+        'password_confirmation' => 'AdminSecret123',
         'role' => 'admin',
         'gender' => 'male',
         'date_of_birth' => '1990-05-10',
@@ -144,7 +147,24 @@ test('admin user creation validates required fields, uniqueness, password, role,
     $this->postJson('/api/admin/users', [])
         ->assertUnprocessable()
         ->assertJsonPath('success', false)
-        ->assertJsonValidationErrors(['name', 'email', 'password']);
+        ->assertJsonValidationErrors(['name', 'email', 'password', 'password_confirmation']);
+
+    $this->postJson('/api/admin/users', [
+        'name' => 'Missing Confirmation',
+        'email' => 'missing-confirmation@example.com',
+        'password' => 'ValidPass123',
+    ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['password', 'password_confirmation']);
+
+    $this->postJson('/api/admin/users', [
+        'name' => 'Mismatched Confirmation',
+        'email' => 'mismatched-confirmation@example.com',
+        'password' => 'ValidPass123',
+        'password_confirmation' => 'DifferentPass123',
+    ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['password']);
 
     $this->postJson('/api/admin/users', [
         'name' => 'Duplicate & Invalid',
@@ -162,11 +182,47 @@ test('admin user creation validates required fields, uniqueness, password, role,
     Http::assertNothingSent();
 });
 
+test('admin user creation logs a warning without PII when OpenMRS link initialization fails', function () {
+    $admin = createAdminActor();
+    Sanctum::actingAs($admin);
+
+    $provisioningMock = Mockery::mock(PatientProvisioningService::class);
+    $provisioningMock->shouldReceive('initializeForRegisteredUser')
+        ->once()
+        ->andThrow(new RuntimeException('Simulated DB lock timeout'));
+    $this->app->instance(PatientProvisioningService::class, $provisioningMock);
+
+    Log::shouldReceive('warning')
+        ->once()
+        ->withArgs(function (string $message, array $context): bool {
+            $serialized = json_encode($context) ?: '';
+
+            return $message === 'Failed to initialize OpenMRS patient link for admin-created user.'
+                && isset($context['user_id'])
+                && ($context['exception'] ?? null) === RuntimeException::class
+                && ! str_contains($serialized, 'init-fail@example.com')
+                && ! str_contains($serialized, 'SecretPass123');
+        });
+
+    $this->postJson('/api/admin/users', [
+        'name' => 'Init Fail User',
+        'email' => 'init-fail@example.com',
+        'password' => 'SecretPass123',
+        'password_confirmation' => 'SecretPass123',
+    ])
+        ->assertCreated()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.email', 'init-fail@example.com');
+
+    Http::assertNothingSent();
+});
+
 test('admin user creation enforces authentication, admin role, and active account status', function () {
     $payload = [
         'name' => 'Unauthorized Target',
         'email' => 'unauthorized-target@example.com',
         'password' => 'SecretPass123',
+        'password_confirmation' => 'SecretPass123',
     ];
 
     $this->postJson('/api/admin/users', $payload)

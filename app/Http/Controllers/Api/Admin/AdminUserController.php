@@ -10,6 +10,7 @@ use App\Services\ActivityLogService;
 use App\Services\PatientProvisioningService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
@@ -81,8 +82,11 @@ class AdminUserController extends Controller
         if ($roleName === 'USER') {
             try {
                 app(PatientProvisioningService::class)->initializeForRegisteredUser($user);
-            } catch (Throwable) {
-                // Kegagalan inisialisasi status OpenMRS tidak boleh menggagalkan pembuatan akun.
+            } catch (Throwable $exception) {
+                Log::warning('Failed to initialize OpenMRS patient link for admin-created user.', [
+                    'user_id' => $user->user_id,
+                    'exception' => $exception::class,
+                ]);
             }
         }
 

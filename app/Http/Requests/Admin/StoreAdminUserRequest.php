@@ -28,7 +28,8 @@ class StoreAdminUserRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')],
-            'password' => ['required', 'string', 'min:8', Rule::when($this->has('password_confirmation'), ['confirmed'])],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'password_confirmation' => ['required', 'string'],
             'role' => ['sometimes', 'string', Rule::in(['USER', 'ADMIN'])],
             'phone' => ['sometimes', 'nullable', 'string', 'max:25'],
             'nik' => [
