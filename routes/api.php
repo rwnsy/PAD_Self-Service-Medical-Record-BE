@@ -36,6 +36,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
     Route::match(['put', 'patch'], '/profile', [ProfileController::class, 'update']);
+    Route::put('/profile/password', [ProfileController::class, 'updatePassword'])
+        ->middleware('throttle:password-change');
     Route::get('/profile/openmrs-status', [ProfileController::class, 'openmrsStatus']);
     Route::post('/profile/photo', [ProfileController::class, 'uploadPhoto']);
     Route::delete('/profile/photo', [ProfileController::class, 'deletePhoto']);

@@ -37,6 +37,12 @@ class AppServiceProvider extends ServiceProvider
             );
         });
 
+        RateLimiter::for('password-change', function (Request $request): Limit {
+            $key = $request->user()?->user_id ? 'user:'.$request->user()->user_id : $request->ip();
+
+            return Limit::perMinute(5)->by($key);
+        });
+
         RateLimiter::for('admin-test-connection', function (Request $request): Limit {
             $key = $request->user()?->user_id ? 'user:'.$request->user()->user_id : $request->ip();
 

@@ -22,6 +22,7 @@ class AdminLogController extends Controller
             'PROFILE_UPDATE',
             'PROFILE_PHOTO_UPLOAD',
             'PROFILE_PHOTO_DELETE',
+            'PASSWORD_CHANGE',
             'HEALTH_RECORD_CREATE',
             'HEALTH_RECORD_UPDATE',
             'HEALTH_RECORD_DELETE',
