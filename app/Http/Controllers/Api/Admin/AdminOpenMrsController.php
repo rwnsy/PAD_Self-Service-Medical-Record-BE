@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\UpdateOpenMrsConfigRequest;
+use App\Http\Requests\Admin\UpdateOpenMrsConfigStatusRequest;
 use App\Models\IntegrationLog;
 use App\Models\OpenmrsConfig;
 use App\Services\ActivityLogService;
@@ -11,6 +12,7 @@ use App\Services\OpenMrsUrlValidator;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use Throwable;
@@ -93,6 +95,81 @@ class AdminOpenMrsController extends Controller
         ]);
     }
 
+    public function updateStatus(UpdateOpenMrsConfigStatusRequest $request): JsonResponse
+    {
+        $isActive = (bool) $request->validated('is_active');
+        $config = OpenmrsConfig::query()
+            ->latest('created_at')
+            ->orderByDesc('config_id')
+            ->first();
+
+        if ($config === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No OpenMRS configuration found.',
+                'data' => null,
+            ], 404);
+        }
+
+        if ($isActive) {
+            try {
+                app(OpenMrsUrlValidator::class)->validate((string) $config->endpoint_url);
+            } catch (InvalidArgumentException $e) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Cannot activate OpenMRS configuration: '.$e->getMessage(),
+                    'data' => null,
+                ], 422);
+            }
+
+            if ($this->decodeCredential($config) === null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'OpenMRS credential format is invalid.',
+                    'data' => null,
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use ($config, $isActive, $request): void {
+            if ($isActive) {
+                OpenmrsConfig::query()
+                    ->whereKeyNot($config->config_id)
+                    ->where('is_active', true)
+                    ->update(['is_active' => false]);
+            }
+
+            $config->update([
+                'is_active' => $isActive,
+                'updated_by' => $request->user()->user_id,
+            ]);
+        });
+
+        $config->refresh();
+
+        $status = $isActive ? 'activated' : 'deactivated';
+
+        /** @var ActivityLogService $activityLog */
+        $activityLog = app(ActivityLogService::class);
+        $activityLog->log(
+            $request->user()->user_id,
+            'OPENMRS_CONFIG_STATUS_CHANGE',
+            "OpenMRS config #{$config->config_id} {$status}.",
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => "OpenMRS configuration {$status} successfully.",
+            'data' => [
+                'config_id' => $config->config_id,
+                'endpoint_url' => $config->endpoint_url,
+                'is_active' => $config->is_active,
+                'updated_by' => $config->updated_by,
+                'updated_at' => $config->updated_at,
+            ],
+        ]);
+    }
+
     public function testConnection(Request $request): JsonResponse
     {
         /** @var ActivityLogService $activityLog */
@@ -109,9 +186,9 @@ class AdminOpenMrsController extends Controller
             ], 422);
         }
 
-        $credential = json_decode((string) $config->credential, true);
+        $credential = $this->decodeCredential($config);
 
-        if (! is_array($credential) || ! isset($credential['username'], $credential['password'])) {
+        if ($credential === null) {
             return response()->json([
                 'success' => false,
                 'message' => 'OpenMRS credential format is invalid.',
@@ -228,5 +305,34 @@ class AdminOpenMrsController extends Controller
                 ],
             ], 503);
         }
+    }
+
+    /**
+     * @return array{username: string, password: string}|null
+     */
+    private function decodeCredential(OpenmrsConfig $config): ?array
+    {
+        try {
+            $rawCredential = $config->credential;
+        } catch (Throwable) {
+            return null;
+        }
+
+        $credential = json_decode((string) $rawCredential, true);
+
+        if (
+            ! is_array($credential)
+            || ! is_string($credential['username'] ?? null)
+            || trim($credential['username']) === ''
+            || ! is_string($credential['password'] ?? null)
+            || $credential['password'] === ''
+        ) {
+            return null;
+        }
+
+        return [
+            'username' => $credential['username'],
+            'password' => $credential['password'],
+        ];
     }
 }

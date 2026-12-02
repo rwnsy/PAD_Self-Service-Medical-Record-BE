@@ -32,6 +32,7 @@ class AdminLogController extends Controller
         ],
         'SYSTEM' => [
             'OPENMRS_CONFIG_UPDATE',
+            'OPENMRS_CONFIG_STATUS_CHANGE',
             'ADMIN_OPENMRS_TEST_CONNECTION',
             'ADMIN_USER_CREATE',
             'ADMIN_USER_STATUS_CHANGE',

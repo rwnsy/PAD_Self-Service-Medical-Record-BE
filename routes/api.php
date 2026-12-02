@@ -87,6 +87,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
         // OpenMRS
         Route::get('/openmrs/config', [AdminOpenMrsController::class, 'getConfig']);
         Route::put('/openmrs/config', [AdminOpenMrsController::class, 'updateConfig']);
+        Route::patch('/openmrs/config/status', [AdminOpenMrsController::class, 'updateStatus']);
         Route::post('/openmrs/test-connection', [AdminOpenMrsController::class, 'testConnection'])
             ->middleware('throttle:admin-test-connection');
 
