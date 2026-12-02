@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\UpdatePasswordRequest;
 use App\Http\Requests\UpdateProfileRequest;
 use App\Http\Requests\UploadProfilePhotoRequest;
 use App\Models\User;
@@ -15,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 class ProfileController extends Controller
@@ -74,15 +76,42 @@ class ProfileController extends Controller
 
             if ($retryAfter > 0) {
                 return $this->success('Profile updated. Please wait before requesting an email verification code.', [
-                    'user' => $user->fresh(),
+                    'user' => $user->fresh()->makeVisible('phone'),
                     'retry_after' => $retryAfter,
                 ]);
             }
 
-            return $this->success('Profile updated. Verify the new email address to complete the change.', $user->fresh());
+            return $this->success('Profile updated. Verify the new email address to complete the change.', $user->fresh()->makeVisible('phone'));
         }
 
-        return $this->success('Profile updated successfully.', $user->fresh());
+        return $this->success('Profile updated successfully.', $user->fresh()->makeVisible('phone'));
+    }
+
+    public function updatePassword(UpdatePasswordRequest $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        DB::transaction(function () use ($user, $request): void {
+            $user->forceFill([
+                'password' => $request->validated('password'),
+            ])->save();
+
+            $currentToken = $user->currentAccessToken();
+            $tokensQuery = $user->tokens();
+
+            if ($currentToken instanceof PersonalAccessToken) {
+                $tokensQuery->whereKeyNot($currentToken->getKey());
+            }
+
+            $tokensQuery->delete();
+        });
+
+        /** @var ActivityLogService $activityLog */
+        $activityLog = app(ActivityLogService::class);
+        $activityLog->log($user->user_id, 'PASSWORD_CHANGE', 'User changed account password.');
+
+        return $this->success('Password updated successfully.');
     }
 
     public function openmrsStatus(Request $request, PatientProvisioningService $provisioningService): JsonResponse

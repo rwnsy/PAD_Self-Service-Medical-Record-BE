@@ -36,6 +36,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
     Route::match(['put', 'patch'], '/profile', [ProfileController::class, 'update']);
+    Route::put('/profile/password', [ProfileController::class, 'updatePassword'])
+        ->middleware('throttle:password-change');
     Route::get('/profile/openmrs-status', [ProfileController::class, 'openmrsStatus']);
     Route::post('/profile/photo', [ProfileController::class, 'uploadPhoto']);
     Route::delete('/profile/photo', [ProfileController::class, 'deletePhoto']);
@@ -64,6 +66,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
 
         // User Management
         Route::get('/users', [AdminUserController::class, 'index']);
+        Route::post('/users', [AdminUserController::class, 'store']);
         Route::get('/users/{userId}', [AdminUserController::class, 'show']);
         Route::patch('/users/{userId}/status', [AdminUserController::class, 'updateStatus']);
         Route::get('/users/{userId}/health-records', [AdminUserController::class, 'healthRecords']);
@@ -84,6 +87,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
         // OpenMRS
         Route::get('/openmrs/config', [AdminOpenMrsController::class, 'getConfig']);
         Route::put('/openmrs/config', [AdminOpenMrsController::class, 'updateConfig']);
+        Route::patch('/openmrs/config/status', [AdminOpenMrsController::class, 'updateStatus']);
         Route::post('/openmrs/test-connection', [AdminOpenMrsController::class, 'testConnection'])
             ->middleware('throttle:admin-test-connection');
 

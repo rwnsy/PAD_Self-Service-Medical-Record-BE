@@ -36,6 +36,7 @@ class UpdateProfileRequest extends FormRequest
                 Rule::unique('users', 'email')->ignore($this->user()?->user_id, 'user_id'),
             ],
             'nik' => ['sometimes', 'digits:16'],
+            'phone' => ['sometimes', 'nullable', 'string', 'max:25', 'regex:/^(?:\+62|62|0)8[1-9][0-9]{7,11}$/'],
             'gender' => ['sometimes', 'string', Rule::in(['MALE', 'FEMALE'])],
             'date_of_birth' => ['sometimes', 'date', 'after:1900-01-01', 'before:today'],
             'openmrs_consent' => [
@@ -47,6 +48,16 @@ class UpdateProfileRequest extends FormRequest
                     }
                 },
             ],
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'phone.regex' => 'The phone number must be a valid Indonesian mobile number (e.g. 081234567890 or +6281234567890).',
         ];
     }
 
@@ -81,6 +92,11 @@ class UpdateProfileRequest extends FormRequest
 
         if ($this->has('nik')) {
             $attributes['nik'] = trim((string) $this->input('nik'));
+        }
+
+        if (is_string($this->input('phone'))) {
+            $normalizedPhone = preg_replace('/[\s\-.]+/', '', trim((string) $this->input('phone')));
+            $attributes['phone'] = $normalizedPhone === '' ? null : $normalizedPhone;
         }
 
         if ($this->has('gender')) {

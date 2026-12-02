@@ -733,3 +733,87 @@ test('admin test connection endpoint is throttled and returns 429 when limit exc
 
     expect($got429)->toBeTrue();
 });
+
+// ---------------------------------------------------------------------------
+// Admin Users Summary & Empty Result States
+// ---------------------------------------------------------------------------
+
+test('admin user list includes global summary counts unaffected by filters', function () {
+    $admin = adminUser();
+    Sanctum::actingAs($admin);
+
+    $baseline = $this->getJson('/api/admin/users')
+        ->assertOk()
+        ->json('data.summary');
+
+    $userRole = Role::query()->firstOrCreate(['role_name' => 'USER']);
+    User::factory()->for($userRole, 'role')->count(2)->create(['is_active' => true]);
+    User::factory()->for($userRole, 'role')->create(['is_active' => false]);
+
+    $expectedSummary = [
+        'total' => $baseline['total'] + 3,
+        'active' => $baseline['active'] + 2,
+        'inactive' => $baseline['inactive'] + 1,
+    ];
+
+    $this->getJson('/api/admin/users')
+        ->assertOk()
+        ->assertJsonPath('data.summary', $expectedSummary);
+
+    $this->getJson('/api/admin/users?is_active=false&role=USER')
+        ->assertOk()
+        ->assertJsonPath('data.summary', $expectedSummary);
+
+    expect($expectedSummary['total'])->toBe($expectedSummary['active'] + $expectedSummary['inactive']);
+});
+
+test('admin user search with zero matches returns empty data and preserves global summary', function () {
+    $admin = adminUser();
+    Sanctum::actingAs($admin);
+
+    $expectedTotal = User::query()->count();
+    $expectedActive = User::query()->where('is_active', true)->count();
+    $expectedInactive = User::query()->where('is_active', false)->count();
+
+    $this->getJson('/api/admin/users?search=nonexistent-user-xyz-999999')
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.data', [])
+        ->assertJsonPath('data.total', 0)
+        ->assertJsonPath('data.summary', [
+            'total' => $expectedTotal,
+            'active' => $expectedActive,
+            'inactive' => $expectedInactive,
+        ]);
+});
+
+test('admin log endpoints return empty collections cleanly when no logs match', function () {
+    Sanctum::actingAs(adminUser());
+
+    $this->getJson('/api/admin/activity-logs?action=NON_EXISTENT_ACTION_XYZ&date_from=2099-01-01')
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.data', [])
+        ->assertJsonPath('data.total', 0);
+
+    $this->getJson('/api/admin/integration-logs?operation=NON_EXISTENT_OP_XYZ&date_from=2099-01-01')
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.data', [])
+        ->assertJsonPath('data.total', 0);
+
+    $this->getJson('/api/admin/logs?search=nonexistent-log-xyz-999999')
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.items', [])
+        ->assertJsonPath('data.meta.total', 0)
+        ->assertJsonPath('data.meta.last_page', 0);
+
+    $this->getJson('/api/admin/logs?category=ERROR&date_from=2099-01-01')
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.category', 'ERROR')
+        ->assertJsonPath('data.items', [])
+        ->assertJsonPath('data.meta.total', 0)
+        ->assertJsonPath('data.meta.last_page', 0);
+});

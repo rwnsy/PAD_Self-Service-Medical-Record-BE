@@ -22,6 +22,7 @@ class AdminLogController extends Controller
             'PROFILE_UPDATE',
             'PROFILE_PHOTO_UPLOAD',
             'PROFILE_PHOTO_DELETE',
+            'PASSWORD_CHANGE',
             'HEALTH_RECORD_CREATE',
             'HEALTH_RECORD_UPDATE',
             'HEALTH_RECORD_DELETE',
@@ -31,7 +32,9 @@ class AdminLogController extends Controller
         ],
         'SYSTEM' => [
             'OPENMRS_CONFIG_UPDATE',
+            'OPENMRS_CONFIG_STATUS_CHANGE',
             'ADMIN_OPENMRS_TEST_CONNECTION',
+            'ADMIN_USER_CREATE',
             'ADMIN_USER_STATUS_CHANGE',
             'ADMIN_SESSION_REVOKE',
             'ADMIN_SESSION_REVOKE_ALL',
