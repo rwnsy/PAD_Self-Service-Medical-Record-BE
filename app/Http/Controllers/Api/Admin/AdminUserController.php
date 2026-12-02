@@ -43,10 +43,23 @@ class AdminUserController extends Controller
         // Strip PII — only return safe fields
         $users->getCollection()->transform(fn (User $user) => $this->safeUser($user));
 
+        $summary = User::query()
+            ->selectRaw('COUNT(*) as total')
+            ->selectRaw('SUM(CASE WHEN is_active = true THEN 1 ELSE 0 END) as active')
+            ->selectRaw('SUM(CASE WHEN is_active = false THEN 1 ELSE 0 END) as inactive')
+            ->first();
+
         return response()->json([
             'success' => true,
             'message' => 'User list retrieved successfully.',
-            'data' => $users,
+            'data' => [
+                ...$users->toArray(),
+                'summary' => [
+                    'total' => (int) ($summary?->total ?? 0),
+                    'active' => (int) ($summary?->active ?? 0),
+                    'inactive' => (int) ($summary?->inactive ?? 0),
+                ],
+            ],
         ]);
     }
 
