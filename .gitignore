@@ -27,3 +27,4 @@ Homestead.yaml
 Thumbs.db
 .env.testing
 /.agents
+docs/api/Self Medical Record API.yml
