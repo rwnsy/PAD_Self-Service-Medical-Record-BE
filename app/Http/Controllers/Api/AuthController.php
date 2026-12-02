@@ -284,7 +284,10 @@ class AuthController extends Controller
 
     public function me(Request $request): JsonResponse
     {
-        return $this->success('Authenticated user retrieved successfully.', $request->user()->load('role'));
+        return $this->success(
+            'Authenticated user retrieved successfully.',
+            $request->user()->load('role')->makeVisible('phone'),
+        );
     }
 
     private function authenticated(User $user, string $message): JsonResponse

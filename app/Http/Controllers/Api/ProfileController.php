@@ -76,15 +76,15 @@ class ProfileController extends Controller
 
             if ($retryAfter > 0) {
                 return $this->success('Profile updated. Please wait before requesting an email verification code.', [
-                    'user' => $user->fresh(),
+                    'user' => $user->fresh()->makeVisible('phone'),
                     'retry_after' => $retryAfter,
                 ]);
             }
 
-            return $this->success('Profile updated. Verify the new email address to complete the change.', $user->fresh());
+            return $this->success('Profile updated. Verify the new email address to complete the change.', $user->fresh()->makeVisible('phone'));
         }
 
-        return $this->success('Profile updated successfully.', $user->fresh());
+        return $this->success('Profile updated successfully.', $user->fresh()->makeVisible('phone'));
     }
 
     public function updatePassword(UpdatePasswordRequest $request): JsonResponse

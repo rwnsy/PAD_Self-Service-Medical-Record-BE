@@ -4,6 +4,7 @@ namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -13,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\HasApiTokens;
 
@@ -38,7 +40,6 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
-            'phone' => 'encrypted',
             'nik' => 'encrypted',
             'email_verification_pending' => 'boolean',
             'date_of_birth' => 'date:Y-m-d',
@@ -51,6 +52,35 @@ class User extends Authenticatable
     public static function hashNik(string $nik): string
     {
         return hash_hmac('sha256', $nik, (string) config('app.key'));
+    }
+
+    protected function phone(): Attribute
+    {
+        return Attribute::make(
+            get: function (mixed $value): ?string {
+                if (! is_string($value) || $value === '') {
+                    return null;
+                }
+
+                try {
+                    return $this->fromEncryptedString($value);
+                } catch (DecryptException $exception) {
+                    Log::warning('Failed to decrypt user phone attribute.', [
+                        'user_id' => $this->user_id,
+                        'exception' => $exception::class,
+                    ]);
+
+                    return null;
+                }
+            },
+            set: function (mixed $value): ?string {
+                if (! is_string($value) || $value === '') {
+                    return null;
+                }
+
+                return static::currentEncrypter()->encrypt($value, false);
+            },
+        );
     }
 
     /**
