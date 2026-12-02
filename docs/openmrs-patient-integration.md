@@ -143,6 +143,25 @@ Saat pengguna mencatat tekanan darah sistolik dan diastolik (mis. `120/80 mmHg`)
 3. Jika pengguna menginput tinggi, berat, sistolik, dan diastolik sekaligus dalam satu sesi, keempat Observation tersebut dikelompokkan dalam **satu Encounter** (`record_type = combined_vitals`).
 4. Jika pengguna menghapus catatan pengukuran yang salah (`DELETE /api/health-records/{id}`), sistem melakukan soft-void pada Encounter OpenMRS (`DELETE /ws/rest/v1/encounter/{encounter_uuid}` tanpa `purge=true`) dan mempertahankan baris audit di `clinical_record_syncs` dengan `sync_status = voided`.
 
+### 8.1 Metadata Tanda Vital & Hasil Uji Payload `POST /ws/rest/v1/encounter`
+- **Metadata tanda vital** (*Verified against OpenMRS server*): Encounter type `Vitals`, location, provider, encounter role, serta 4 concept bertipe `Numeric` (tinggi, berat, sistolik, diastolik; dengan sistolik dan diastolik memiliki `allowDecimal = false`) telah terverifikasi pada server OpenMRS uji.
+- **Bentuk payload & hasil uji Varian A** (*Verified against OpenMRS server*):
+  - `OpenMrsVitalSignsService::buildEncounterPayload()` (`app/Services/OpenMrsVitalSignsService.php:329-413`) menormalkan UUID ke huruf kecil dan tidak menyertakan `encounterProviders` ketika `OPENMRS_VITALS_REQUIRE_PROVIDER=false` serta `provider_uuid`/`encounter_role_uuid` kosong.
+  - Uji `POST /ws/rest/v1/encounter` **Varian A** (mengikuti struktur kode, UUID huruf kecil, tanpa `encounterProviders`) menghasilkan **HTTP 201** dengan **4 `obs`** (*Verified against OpenMRS server*).
+  - Varian B dan C tidak diuji. Provider tidak wajib diisi dan server menerima UUID huruf kecil.
+
+### 8.2 Hasil Verifikasi End-to-End Vital Signs & Koreksi (`PATCH`)
+- **End-to-end Laravel pada user non-admin `linked`** (*Verified by local execution*): eksekusi `SyncClinicalMeasurementsJob` (`app/Jobs/SyncClinicalMeasurementsJob.php:39-194`) mengubah baris `clinical_record_syncs` menjadi `synced` dengan `attempt_count = 1`, mencatat `encounter_uuid` serta 4 `observation_uuids`, dan mengosongkan tabel `jobs`.
+- **Verifikasi Encounter hasil Laravel di server** (*Verified against OpenMRS server*): `GET /ws/rest/v1/encounter/<uuid>` mengembalikan `voided = false`, tipe `Vitals`, dan 4 `obs` (tinggi, berat, sistolik, diastolik) dengan nilai sesuai input.
+- **Edit pengukuran (`PATCH /api/health-records/{id}`) saat flag menyala**:
+  - Database lokal: pengguna mengamati baris `clinical_record_syncs` lama berstatus `voided` dan baris revisi berstatus `synced` (*Verified by local execution*, pengamatan pengguna).
+  - Status `voided` pada Encounter lama di server OpenMRS: *Not yet verified*.
+- **Idempotensi live saat job diulang (tanpa Encounter dobel)**: *Not yet verified* pada server OpenMRS live (baru diuji menggunakan `Http::fake`, *Verified by automated test*).
+
+### 8.3 Input Terpisah (BMI-Only / BP-Only) & Widget Dashboard OpenMRS
+- **BMI-only dan BP-only**: `POST /api/health-records` (`app/Http/Requests/StoreHealthRecordRequest.php:37-61`, `app/Http/Controllers/Api/HealthRecordController.php:64-98`) menerima input BMI saja (`height` + `weight`) maupun tekanan darah saja (`systolic` + `diastolic`). Apabila pengguna mengirim BMI dan tekanan darah pada dua request terpisah, sistem menghasilkan **dua `Encounter` terpisah** (`record_type = bmi` dan `record_type = blood_pressure`). Verifikasi live terhadap pola dua Encounter terpisah ini: *Not yet verified*.
+- **Widget dashboard OpenMRS (*Latest Observations* / *Vitals*)**: teramati kosong untuk sebagian pasien; penyebab pastinya *Not yet verified*.
+
 ---
 
 ## 9. Penyimpanan Kalori Makanan
@@ -254,20 +273,43 @@ OPENMRS_VITAL_SIGNS_QUEUE=default
   - Jika terisi nilai yang bukan format UUID: menampilkan `identifier_location_uuid: INVALID UUID` dan `readiness: NOT READY` dengan alasan `- OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID is not a valid UUID`.
   - Apabila `ProvisionOpenMrsPatientJob` tetap berjalan ketika variabel ini kosong atau tidak valid, Job langsung berhenti pada Tahap 2 dengan `status = failed` dan `last_error_code = provisioning_config_incomplete` tanpa membuat request HTTP ke OpenMRS.
 
+### 14.2 Konfigurasi Koneksi OpenMRS melalui Admin API
+- **Autentikasi**: menggunakan HTTP **Basic Auth (`username` dan `password`)**, bukan API key (`app/Http/Controllers/Api/Admin/AdminOpenMrsController.php:53-56,189-225`).
+- **Port & URL**: nomor port non-standar disertakan langsung di dalam `endpoint_url` (validasi SSRF oleh `OpenMrsUrlValidator`).
+- **Keamanan respons & pembaruan status**:
+  - `GET /api/admin/openmrs/config` tidak pernah mengembalikan `credential`/`password` (`app/Http/Controllers/Api/Admin/AdminOpenMrsController.php:35-43`).
+  - `PUT /api/admin/openmrs/config` tetap mewajibkan `credential.username` dan `credential.password` (`app/Http/Requests/Admin/UpdateOpenMrsConfigRequest.php:24-26`). Untuk mengubah status aktif/nonaktif tanpa mengirim ulang password, gunakan `PATCH /api/admin/openmrs/config/status` (`{is_active}`).
+- **Uji koneksi**: `POST /api/admin/openmrs/test-connection` selalu menguji konfigurasi aktif yang tersimpan pada tabel `openmrs_configs` (`app/Http/Controllers/Api/Admin/AdminOpenMrsController.php:176-225`), bukan kredensial ad-hoc dari body request. Sejak commit `dac8bf9`, endpoint ini juga menolak `credential` yang tidak lengkap atau kosong (`username` kosong/whitespace, `password` kosong, JSON tidak valid, atau gagal dekripsi) dengan HTTP `422` tanpa mengirim request HTTP ke OpenMRS (`app/Http/Controllers/Api/Admin/AdminOpenMrsController.php:189-197,313-337`, *Verified by automated test*).
+
 ---
 
-## 15. Daftar Endpoint API Android
+## 15. Daftar Endpoint API Android & Admin
 
 ### Authentication & Profile
 - `POST /api/register` — Registrasi akun baru & inisialisasi `openmrs_patient_links` (`awaiting_profile`).
 - `POST /api/email/verify` — Verifikasi kode OTP email.
-- `POST /api/login` — Login email/password (Sanctum Bearer token).
+- `POST /api/email/resend-code` — Kirim ulang kode OTP verifikasi email (`routes/api.php:28`).
+- `POST /api/login` — Login email/password (`throttle:login`, 5/menit; Sanctum Bearer token).
+- `POST /api/password/forgot` — Minta kode OTP lupa kata sandi (`routes/api.php:30`).
+- `POST /api/password/verify-code` — Verifikasi kode OTP lupa kata sandi untuk memperoleh `reset_token` (`routes/api.php:31`).
+- `POST /api/password/reset` — Atur ulang kata sandi menggunakan `reset_token` (`routes/api.php:32`).
 - `POST /api/auth/google` — Login/registrasi Google ID Token.
 - `POST /api/logout` — Revoke token aktif.
-- `GET /api/me` — Ambil profil pengguna aktif.
-- `PUT|PATCH /api/profile` — Update profil demografis & persetujuan integrasi (`openmrs_consent: true|false`).
+- `GET /api/me` — Ambil profil pengguna aktif (menampilkan `phone` terdekripsi hanya kepada pemilik akun; `app/Http/Controllers/Api/AuthController.php:285-291`).
+- `PUT|PATCH /api/profile` — Update profil demografis, nomor `phone` Indonesia (terenkripsi di DB, tampil hanya di `/api/me` dan `/api/profile`; `app/Http/Controllers/Api/ProfileController.php:79-87`), serta persetujuan integrasi (`openmrs_consent: true|false`).
+- `PUT /api/profile/password` — Ubah kata sandi akun lokal (`throttle:password-change`, 5/menit; mencabut token lain, menolak akun Google-only; `routes/api.php:39-40`).
 - `GET /api/profile/openmrs-status` — Lihat status consent dan provisioning Patient OpenMRS pengguna.
 - `POST /api/profile/photo` & `DELETE /api/profile/photo` — Kelola foto profil.
+- **Aturan OTP & Rate Limit**:
+  - Masa berlaku OTP **10 menit**, maksimal **5 percobaan** salah sebelum diinvalidasi, dan **cooldown kirim ulang 60 detik** (`app/Services/VerificationCodeService.php:19-35`).
+  - Middleware `throttle` HTTP saat ini **belum ada** pada `POST /api/email/verify`, `POST /api/password/verify-code`, `POST /api/password/reset`, `POST /api/register`, dan `POST /api/auth/google` (`routes/api.php:26-33`).
+
+### Admin Management & OpenMRS
+- `GET /api/admin/users` — Daftar pengguna terpaginasi tanpa PII (`phone`/`nik` tetap tersembunyi) disertai ringkasan global `data.summary: {total, active, inactive}` (`app/Http/Controllers/Api/Admin/AdminUserController.php:46-63`).
+- `POST /api/admin/users` — Buat akun baru (`USER`/`ADMIN`) terverifikasi langsung (`routes/api.php:69`); `password_confirmation` wajib (`app/Http/Requests/Admin/StoreAdminUserRequest.php:31-32`). Baris `openmrs_patient_links` hanya diinisialisasi untuk role `USER` (berstatus `awaiting_profile` bila demografis belum lengkap, atau `awaiting_consent` bila `name`, `gender`, dan `date_of_birth` sudah terisi) dan **tidak** dibuat untuk role `ADMIN` (`app/Http/Controllers/Api/Admin/AdminUserController.php:95-104`, `app/Services/PatientProvisioningService.php:416-427`, *Verified by automated test*).
+- `GET /api/admin/openmrs/config` & `PUT /api/admin/openmrs/config` — Baca (tanpa password) & simpan konfigurasi OpenMRS (`routes/api.php:88-89`).
+- `PATCH /api/admin/openmrs/config/status` — Aktifkan/nonaktifkan konfigurasi OpenMRS tanpa mengirim ulang password, tetap menjalankan validasi SSRF & kelengkapan credential saat aktivasi (`routes/api.php:90`).
+- `POST /api/admin/openmrs/test-connection` — Uji koneksi konfigurasi tersimpan (`throttle:admin-test-connection`, `routes/api.php:91-92`).
 
 ### BMI & Vital Signs
 - `POST /api/health-records` — Input tinggi, berat, dan/atau tekanan darah (menghitung BMI & skrining tensi, serta menjadwalkan sinkronisasi Encounter & Observation ke OpenMRS).
@@ -318,6 +360,26 @@ Apabila terdapat baris `openmrs_patient_links` berstatus `needs_reconciliation` 
    - Karena baris sudah berstatus `failed` (`reconciled_not_found`), saat pengguna memperbarui profil (`PUT/PATCH /api/profile` dengan `openmrs_consent: true`), `PatientProvisioningService::evaluateAndSchedule()` akan mengembalikan status ke `pending` (dengan mempertahankan `patient_identifier` yang sama) dan men-dispatch `ProvisionOpenMrsPatientJob` ke antrean `openmrs-provisioning`.
    - Sebagai alternatif dalam satu langkah apabila `readiness: READY` sudah terpenuhi, operator juga dapat menjalankan `php artisan openmrs:provisioning-status --recover` (tanpa `--no-requeue`) yang akan memverifikasi via `GET` lalu langsung mengantrekan ulang baris yang belum terbentuk di OpenMRS ke status `pending` (`requeued_pending`).
 
+### 16.2 Perilaku `--recover --no-requeue` pada `openmrs_patient_links` vs `clinical_record_syncs`
+- Untuk `openmrs_patient_links` (`app/Console/Commands/OpenMrsProvisioningStatus.php:138-141`), mode `--recover --no-requeue` **hanya mengirim `GET`** (`PatientProvisioningService::reconcileAndRecoverLink()`).
+- Untuk `clinical_record_syncs` (`app/Console/Commands/OpenMrsProvisioningStatus.php:143-146`), ketika baris memiliki operasi void tertunda (`payload._reconciliation` dengan `remote_void_confirmed = false`), `OpenMrsVitalSignsService::reconcileClinicalRecordSync()` (`app/Services/OpenMrsVitalSignsService.php:887-930`) terlebih dahulu memeriksa status Encounter via `GET` (`tryCheckEncounterVoidStatus()`, baris `918`), lalu apabila Encounter masih aktif (`active`) akan **mengirim `DELETE` soft-void** (`voidEncounter()`, baris `925` → `DELETE /ws/rest/v1/encounter/{uuid}?reason=...` tanpa `purge=true`, baris `545-576`). Opsi `--no-requeue` pada alur ini hanya mencegah re-dispatch `SyncClinicalMeasurementsJob` untuk pembuatan/revisi Encounter baru (`app/Services/OpenMrsVitalSignsService.php:1026,1079`).
+- **Peringatan operasional** *(berdasarkan pembacaan kode `OpenMrsProvisioningStatus.php:143-146` dan `OpenMrsVitalSignsService.php:887-930,545-576`; eksekusi live `Not yet verified`)*: **jangan** menjalankan `php artisan openmrs:provisioning-status --recover` (termasuk `--recover --no-requeue`) saat `OPENMRS_VITAL_SIGNS_SYNC_ENABLED=true` sebelum memeriksa baris `clinical_record_syncs` berstatus `needs_reconciliation`, karena untuk baris dengan void tertunda perintah tersebut dapat mengirim `DELETE` soft-void (tanpa `purge=true`) ke Encounter di server OpenMRS. Periksa lebih dulu secara *read-only*:
+  - Jalankan `php artisan openmrs:provisioning-status` **tanpa `--recover`** (`app/Console/Commands/OpenMrsProvisioningStatus.php:38-49,350-378`) untuk melihat ringkasan `[Clinical Record Sync Summary]` (jumlah `needs_reconciliation` dan catatan void tertunda `vital_signs_not_enabled`).
+  - Atau jalankan query baca saja pada tabel lokal: `SELECT id, health_record_id, sync_status, last_error_code FROM clinical_record_syncs WHERE sync_status = 'needs_reconciliation';`.
+
+### 16.3 Fallback `OPENMRS_VITALS_LOCATION_UUID`
+- `OPENMRS_VITALS_LOCATION_UUID` **boleh dibiarkan kosong** apabila memanfaatkan fallback otomatis ke `OPENMRS_PATIENT_IDENTIFIER_LOCATION_UUID` sebagaimana didefinisikan di `config/services.php:70`.
+- `OpenMrsVitalSignsService::validatePrerequisitesForPayload()` (`app/Services/OpenMrsVitalSignsService.php:203-207`) memvalidasi bahwa nilai lokasi akhir (langsung maupun hasil fallback) berupa UUID valid.
+
+### 16.4 Temuan Lapangan & Batasan yang Diketahui
+- **Pengukuran pada akun ber-role `ADMIN`**:
+  - *Pengamatan* (*Verified by local execution*): baris `clinical_record_syncs` milik akun `ADMIN` teramati berada pada status `pending`, `attempt_count = 0`, `last_error_code = null`.
+  - *Alasan (berdasarkan pembacaan kode)*: `OpenMrsVitalSignsService::scheduleSyncForHealthRecord()` (`app/Services/OpenMrsVitalSignsService.php:109-114`) tidak men-dispatch `SyncClinicalMeasurementsJob` ketika `patient_uuid` kosong.
+  - *Perilaku `last_error_code = patient_not_linked`*: pencatatan `patient_not_linked` di `SyncClinicalMeasurementsJob` (`app/Jobs/SyncClinicalMeasurementsJob.php:89-99`) diketahui dari pembacaan kode dan tetap *Not yet verified* pada eksekusi live.
+- **Endpoint `/ws/rest/v1/diagnosis` dan `/ws/rest/v1` pada server uji**: kedua endpoint tersebut mengembalikan **HTTP 500** di server OpenMRS uji (*Verified against OpenMRS server*); penyebab pastinya belum diketahui (*Not yet verified*).
+- **Link pasien remote yang ter-void**: salah satu akun uji teramati memiliki baris `openmrs_patient_links` berstatus `linked` yang menunjuk pasien lama yang sudah ter-void di OpenMRS. Kode saat ini belum memverifikasi status remote (`voided`) untuk baris yang sudah `linked`; opsi `--verify-linked` baru sebatas usulan dan **belum diterapkan**.
+- **Encounter uji dari skrip**: Encounter uji yang dibuat oleh skrip pengujian manual di server OpenMRS belum di-void (*Not yet verified* status pembersihannya).
+
 ---
 
 ## 17. Cara Menjalankan Automated Test
@@ -345,6 +407,6 @@ php artisan test --compact
 | Pemecahan Nama Satu Kata (`familyName: "-"`) | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | Nama satu kata dikirim dengan `familyName: "-"` dan diterima oleh OpenMRS 2.4.2 (tampil sebagai `"<Nama> -"` di UI OpenMRS). |
 | Automatic Patient Provisioning End-to-End (`ProvisionOpenMrsPatientJob`) | **Selesai** | *Verified by automated test* | *Verified against OpenMRS server* | End-to-end terbukti: pre-flight `GET` berdasarkan identifier, `POST /ws/rest/v1/patient` dengan `location`, pasien terbentuk dan terlihat di server OpenMRS, status lokal menjadi `linked`. |
 | Sinkronisasi Perubahan Demografis (`SyncOpenMrsPatientDemographicsJob`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Flag `OPENMRS_PATIENT_SYNC_DEMOGRAPHICS=false` saat ini; update `POST /ws/rest/v1/person/{person_uuid}` belum diuji live ke server OpenMRS. |
-| Sinkronisasi Tanda Vital BMI & Tekanan Darah (`SyncClinicalMeasurementsJob`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Flag `OPENMRS_VITAL_SIGNS_SYNC_ENABLED=false` saat ini; pengiriman `POST /ws/rest/v1/encounter` belum diuji live ke server OpenMRS. |
-| Soft-Void Encounter pada Update/Delete Pengukuran (`voidEncounter`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Pengiriman `DELETE /ws/rest/v1/encounter/{uuid}?reason=...` belum diuji live ke server OpenMRS. |
+| Sinkronisasi Tanda Vital BMI & Tekanan Darah (`SyncClinicalMeasurementsJob`) | **Selesai** | *Verified by automated test* | Sebagian: POST 201, GET Encounter 4 obs, dan job synced terbukti; void live dan idempotensi live Not yet verified | Metadata vital & `POST /encounter` Varian A (HTTP 201, 4 obs) serta `GET /encounter/<uuid>` (`voided=false`, 4 obs sesuai input) *Verified against OpenMRS server*; outbox Laravel (`synced`, `attempt_count=1`, `jobs` kosong) & `PATCH` lokal (lama `voided`, revisi `synced` — pengamatan pengguna) *Verified by local execution*; status voided di server, idempotensi live, dan pola BMI-only/BP-only live *Not yet verified*. |
+| Soft-Void Encounter pada Update/Delete Pengukuran (`voidEncounter`) | **Selesai** | *Verified by automated test* | *Not yet verified* | Pada `PATCH` saat flag menyala, pengguna mengamati baris lokal lama `voided` dan revisi `synced` (*Verified by local execution*, pengamatan pengguna); konfirmasi status `voided` Encounter lama di server OpenMRS masih *Not yet verified*. |
 | Perhitungan BMI, Skrining Tensi, Estimasi Kalori Makanan, & Riwayat Mandiri (`self_reported`) | **Selesai** | *Verified by automated test* | N/A (Lokal PostgreSQL Laravel) | Berjalan penuh di database PostgreSQL Laravel. |
