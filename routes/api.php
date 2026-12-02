@@ -66,6 +66,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'last.seen'])->group(functi
 
         // User Management
         Route::get('/users', [AdminUserController::class, 'index']);
+        Route::post('/users', [AdminUserController::class, 'store']);
         Route::get('/users/{userId}', [AdminUserController::class, 'show']);
         Route::patch('/users/{userId}/status', [AdminUserController::class, 'updateStatus']);
         Route::get('/users/{userId}/health-records', [AdminUserController::class, 'healthRecords']);

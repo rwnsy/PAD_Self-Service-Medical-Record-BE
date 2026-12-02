@@ -33,6 +33,7 @@ class AdminLogController extends Controller
         'SYSTEM' => [
             'OPENMRS_CONFIG_UPDATE',
             'ADMIN_OPENMRS_TEST_CONNECTION',
+            'ADMIN_USER_CREATE',
             'ADMIN_USER_STATUS_CHANGE',
             'ADMIN_SESSION_REVOKE',
             'ADMIN_SESSION_REVOKE_ALL',

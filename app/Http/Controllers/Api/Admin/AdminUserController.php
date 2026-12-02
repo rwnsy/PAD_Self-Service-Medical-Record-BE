@@ -3,11 +3,15 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\StoreAdminUserRequest;
+use App\Models\Role;
 use App\Models\User;
 use App\Services\ActivityLogService;
+use App\Services\PatientProvisioningService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Laravel\Sanctum\PersonalAccessToken;
+use Throwable;
 
 class AdminUserController extends Controller
 {
@@ -43,6 +47,58 @@ class AdminUserController extends Controller
             'message' => 'User list retrieved successfully.',
             'data' => $users,
         ]);
+    }
+
+    public function store(StoreAdminUserRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+        $roleName = $validated['role'] ?? 'USER';
+        $role = Role::query()->firstOrCreate(['role_name' => $roleName]);
+
+        $attributes = $request->safe()->only([
+            'name',
+            'email',
+            'password',
+            'phone',
+            'nik',
+            'gender',
+            'date_of_birth',
+        ]);
+
+        if (isset($attributes['nik']) && $attributes['nik'] !== '') {
+            $attributes['nik_hash'] = User::hashNik($attributes['nik']);
+        }
+
+        $user = new User;
+        $user->forceFill([
+            ...$attributes,
+            'role_id' => $role->role_id,
+            'email_verified_at' => now(),
+            'email_verification_pending' => false,
+            'is_active' => $validated['is_active'] ?? true,
+        ])->save();
+
+        if ($roleName === 'USER') {
+            try {
+                app(PatientProvisioningService::class)->initializeForRegisteredUser($user);
+            } catch (Throwable) {
+                // Kegagalan inisialisasi status OpenMRS tidak boleh menggagalkan pembuatan akun.
+            }
+        }
+
+        /** @var ActivityLogService $activityLog */
+        $activityLog = app(ActivityLogService::class);
+        $activityLog->log(
+            $request->user()->user_id,
+            'ADMIN_USER_CREATE',
+            "Admin created {$roleName} account #{$user->user_id}.",
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => 'User created successfully.',
+            'data' => $this->safeUser($user->fresh('role')),
+        ], 201);
     }
 
     public function show(Request $request, int $userId): JsonResponse
